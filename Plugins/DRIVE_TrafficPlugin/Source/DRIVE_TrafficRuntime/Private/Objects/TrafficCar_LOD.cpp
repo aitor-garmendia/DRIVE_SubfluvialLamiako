@@ -1,0 +1,572 @@
+// ATrafficCar: registro, caches por frame y LOD de simulacion (fisica Chaos <-> cinematico).
+//
+// Primera pieza de la division de TrafficCar.cpp por areas. Todo lo que hay aqui es
+// independiente de la logica de conduccion: la IA sigue escribiendo acelerador/freno/volante
+// en MoveComp, y en modo cinematico esos mismos inputs mueven el coche con un modelo de
+// bicicleta en lugar de la simulacion Chaos.
+
+#include "HAL/IConsoleManager.h"
+#include "ProfilingDebugging/CsvProfiler.h"
+CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
+#include "Objects/TrafficCar.h"
+
+#include "Subsystems/TrafficVehicleRegistrySubsystem.h"
+#include "Subsystems/TrafficSettings.h"
+#include "ChaosWheeledVehicleMovementComponent.h"
+#include "ChaosVehicleWheel.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/SplineComponent.h"
+#include "Engine/World.h"
+#include "Engine/OverlapResult.h"
+
+DECLARE_CYCLE_STAT(TEXT("TrafficCar Kinematic Motion"), STAT_TrafficCarKinematic, STATGROUP_Game);
+
+// ================= Registro / caches =================
+
+UTrafficVehicleRegistrySubsystem* ATrafficCar::GetRegistry() const
+{
+	return UTrafficVehicleRegistrySubsystem::Get(this);
+}
+
+void ATrafficCar::NotifyLaneActivity()
+{
+	if (UTrafficVehicleRegistrySubsystem* Registry = GetRegistry())
+	{
+		Registry->NotifyLaneActivity(this);
+	}
+}
+
+float ATrafficCar::GetForwardSpeedCmps() const
+{
+	if (ControlMode == ETrafficCarControl::PlayerProxy)
+	{
+		return FVector::DotProduct(ProxyVelocity, GetActorForwardVector());
+	}
+	if (bKinematicLOD)
+	{
+		return KinematicSpeedCmps;
+	}
+
+	return MoveComp ? MoveComp->GetForwardSpeed() : 0.f;
+}
+
+float ATrafficCar::FindSplineKeyHinted(const USplineComponent* Spline, const FVector& Location) const
+{
+	int32 Slot = INDEX_NONE;
+	for (int32 i = 0; i < SplineKeyHintSize; ++i)
+	{
+		if (SplineKeyHints[i].Spline == Spline)
+		{
+			Slot = i;
+			break;
+		}
+	}
+	const int32 NumSeg = Spline->GetNumberOfSplineSegments();
+	const bool bLoop = Spline->IsClosedLoop();
+	float Key = -1.f;
+	if (Slot != INDEX_NONE && NumSeg > 0 && SplineKeyHints[Slot].Key >= 0.f)
+	{
+		// Ventana de 3 segmentos alrededor del ultimo punto; si el minimo queda en el borde exterior de la ventana, se
+		// desplaza hacia alli (el coche avanza o retrocede de segmento). Hasta 8 pasos; si no converge, busqueda completa.
+		int32 Center = FMath::Clamp(FMath::FloorToInt(SplineKeyHints[Slot].Key), 0, NumSeg - 1);
+		for (int32 Step = 0; Step < 8 && Key < 0.f; ++Step)
+		{
+			float BestD = BIG_NUMBER, BestK = -1.f;
+			int32 BestOff = 0;
+			for (int32 Off = -1; Off <= 1; ++Off)
+			{
+				int32 Seg = Center + Off;
+				if (bLoop)
+				{
+					Seg = ((Seg % NumSeg) + NumSeg) % NumSeg;
+				}
+				else if (Seg < 0 || Seg >= NumSeg)
+				{
+					continue;
+				}
+				const float K = Spline->FindInputKeyOnSegmentClosestToWorldLocation(Location, Seg);
+				const float D = FVector::DistSquared(Spline->GetLocationAtSplineInputKey(K, ESplineCoordinateSpace::World), Location);
+				if (D < BestD)
+				{
+					BestD = D;
+					BestK = K;
+					BestOff = Off;
+				}
+			}
+			if (BestK < 0.f)
+			{
+				break;
+			}
+			const float Frac = BestK - FMath::FloorToFloat(BestK);
+			const int32 BestSeg = Center + BestOff;
+			const bool bAtLaneEnd = !bLoop && ((BestOff < 0 && BestSeg <= 0) || (BestOff > 0 && BestSeg >= NumSeg - 1));
+			// Minimo en el segmento central, dentro de uno de los laterales o en un extremo real del carril: vale.
+			if (BestOff == 0 || bAtLaneEnd || (BestOff < 0 && Frac > 0.02f) || (BestOff > 0 && Frac < 0.98f))
+			{
+				// Un minimo local lejano (coche reciclado en otro punto de un anillo, giros en U) no vale: completa.
+				Key = BestD < FMath::Square(600.f) ? BestK : -2.f;
+				break;
+			}
+			else
+			{
+				Center = bLoop ? (((BestSeg % NumSeg) + NumSeg) % NumSeg) : BestSeg;
+			}
+		}
+	}
+	if (Key < 0.f)
+	{
+		CSV_CUSTOM_STAT(TrafficAI, SplineFullSearchCount, 1, ECsvCustomStatOp::Accumulate);
+		Key = Spline->FindInputKeyClosestToWorldLocation(Location);
+	}
+	if (Slot == INDEX_NONE)
+	{
+		Slot = SplineKeyHintNext;
+		SplineKeyHintNext = (SplineKeyHintNext + 1) % SplineKeyHintSize;
+		SplineKeyHints[Slot].Spline = Spline;
+	}
+	SplineKeyHints[Slot].Key = Key;
+	return Key;
+}
+
+float ATrafficCar::GetCachedDistanceAlongSpline(const USplineComponent* Spline) const
+{
+	if (!Spline)
+	{
+		return 0.f;
+	}
+
+	const FVector Location = GetActorLocation();
+
+	// Invalida por frame y por posicion (por si el coche se teletransporta o se mueve en
+	// modo cinematico dentro del mismo frame).
+	if (SplineSCacheFrame != GFrameCounter || SplineSCacheLocation != Location)
+	{
+		SplineSCacheFrame = GFrameCounter;
+		SplineSCacheLocation = Location;
+		SplineSCacheNum = 0;
+	}
+
+	for (int32 i = 0; i < SplineSCacheNum; ++i)
+	{
+		if (SplineSCache[i].Spline == Spline)
+		{
+			return SplineSCache[i].S;
+		}
+	}
+
+	CSV_SCOPED_TIMING_STAT(TrafficAI, SplineSMiss);
+	CSV_CUSTOM_STAT(TrafficAI, SplineSMissCount, 1, ECsvCustomStatOp::Accumulate);
+	const float Key = FindSplineKeyHinted(Spline, Location);
+	float S = Spline->GetDistanceAlongSplineAtSplineInputKey(Key);
+	// Antes del inicio de un carril abierto (cruzando la caja de un cruce, ya asignado al carril de salida): S negativa
+	// a lo largo de la tangente de inicio. Recortada a 0, todos los que aun iban por el recorrido interior tenian la
+	// misma S, la lista del carril no los ordenaba y nadie tenia lider: en nudos de 30-40 m chocaban en cadena.
+	static IConsoleVariable* CVarNegS = IConsoleManager::Get().RegisterConsoleVariable(TEXT("traffic.Lane.NegativeS"), 1,
+		TEXT("1 = distancia negativa antes del inicio de un carril abierto (ordena a los coches que cruzan un nudo largo)."));
+	if (S < 1.f && !Spline->IsClosedLoop() && CVarNegS->GetInt() != 0)
+	{
+		const FVector P0 = Spline->GetLocationAtSplinePoint(0, ESplineCoordinateSpace::World);
+		const FVector T0 = Spline->GetDirectionAtSplinePoint(0, ESplineCoordinateSpace::World);
+		const float Along = FVector::DotProduct(Location - P0, T0);
+		if (Along < 0.f)
+		{
+			S = Along;
+		}
+	}
+
+	const int32 Slot = SplineSCacheNum < SplineSCacheSize ? SplineSCacheNum++ : (SplineSCacheSize - 1);
+	SplineSCache[Slot].Spline = Spline;
+	SplineSCache[Slot].S = S;
+
+	return S;
+}
+
+// ================= LOD cinematico =================
+
+void ATrafficCar::InitKinematicGeometry()
+{
+	if (bKinematicGeometryInitialized)
+	{
+		return;
+	}
+
+	bKinematicGeometryInitialized = true;
+
+	const UTrafficSettings* Settings = UTrafficSettings::Get();
+	KinematicWheelbaseCm = WheelbaseCm > 1.f ? WheelbaseCm : (Settings ? Settings->KinematicDefaultWheelbaseCm : 270.f);
+	KinematicMaxSteerDeg = Settings ? Settings->KinematicDefaultMaxSteerDeg : 40.f;
+
+	const UChaosWheeledVehicleMovementComponent* Wheeled = Cast<UChaosWheeledVehicleMovementComponent>(MoveComp);
+	const USkeletalMeshComponent* VehicleMesh = GetMesh();
+	if (!Wheeled || !VehicleMesh)
+	{
+		return;
+	}
+
+	float FrontXSum = 0.f, RearXSum = 0.f;
+	int32 NumFront = 0, NumRear = 0;
+	float MaxSteer = 0.f;
+	float LowestContactZ = BIG_NUMBER;
+
+	for (const FChaosWheelSetup& Setup : Wheeled->WheelSetups)
+	{
+		const UChaosVehicleWheel* WheelCDO =
+			Setup.WheelClass ? Setup.WheelClass->GetDefaultObject<UChaosVehicleWheel>() : nullptr;
+
+		if (!WheelCDO || Setup.BoneName.IsNone() || VehicleMesh->GetBoneIndex(Setup.BoneName) == INDEX_NONE)
+		{
+			continue;
+		}
+
+		const FVector BoneLocal =
+			VehicleMesh->GetSocketTransform(Setup.BoneName, RTS_Component).GetLocation() + Setup.AdditionalOffset;
+
+		LowestContactZ = FMath::Min(LowestContactZ, BoneLocal.Z - WheelCDO->WheelRadius);
+
+		if (WheelCDO->bAffectedBySteering)
+		{
+			FrontXSum += BoneLocal.X;
+			++NumFront;
+			MaxSteer = FMath::Max(MaxSteer, WheelCDO->MaxSteerAngle);
+		}
+		else
+		{
+			RearXSum += BoneLocal.X;
+			++NumRear;
+		}
+	}
+
+	if (NumFront > 0 && NumRear > 0)
+	{
+		const float Wheelbase = FMath::Abs(FrontXSum / NumFront - RearXSum / NumRear);
+		if (Wheelbase > 50.f)
+		{
+			KinematicWheelbaseCm = Wheelbase;
+		}
+	}
+
+	if (MaxSteer > 1.f)
+	{
+		KinematicMaxSteerDeg = MaxSteer;
+	}
+
+	// Altura del origen sobre el suelo deducida de las ruedas (sin compresion de suspension).
+	// Se refina midiendo cuando el coche va con fisica y todas las ruedas tocan suelo.
+	if (LowestContactZ < BIG_NUMBER && !bKinematicRideHeightMeasured)
+	{
+		KinematicRideHeightCm = -LowestContactZ;
+	}
+}
+
+bool ATrafficCar::TraceKinematicGround(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal) const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	// Empezar poco por encima para no impactar con el techo de un tunel.
+	const FVector Start = AtLocation + FVector(0.f, 0.f, 150.f);
+	const FVector End = AtLocation - FVector(0.f, 0.f, 800.f);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(TrafficKinematicGround), false, this);
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+
+	FHitResult Hit;
+	if (!World->LineTraceSingleByObjectType(Hit, Start, End, ObjectParams, Params))
+	{
+		return false;
+	}
+
+	OutPoint = Hit.ImpactPoint;
+	OutNormal = Hit.ImpactNormal.Z > 0.3f ? Hit.ImpactNormal.GetSafeNormal() : FVector::UpVector;
+	return true;
+}
+
+void ATrafficCar::MeasureRideHeightIfGrounded(float DeltaTime)
+{
+	if (bKinematicRideHeightMeasured)
+	{
+		return;
+	}
+
+	RideHeightMeasureTimer -= DeltaTime;
+	if (RideHeightMeasureTimer > 0.f)
+	{
+		return;
+	}
+	RideHeightMeasureTimer = 1.0f;
+
+	const UChaosWheeledVehicleMovementComponent* Wheeled = Cast<UChaosWheeledVehicleMovementComponent>(MoveComp);
+	if (!Wheeled || Wheeled->Wheels.Num() == 0)
+	{
+		return;
+	}
+
+	for (int32 i = 0; i < Wheeled->Wheels.Num(); ++i)
+	{
+		if (!Wheeled->GetWheelState(i).bInContact)
+		{
+			return;
+		}
+	}
+
+	if (FMath::Abs(GetVelocity().Z) > 30.f)
+	{
+		return;
+	}
+
+	FVector Point, Normal;
+	if (TraceKinematicGround(GetActorLocation(), Point, Normal))
+	{
+		const float Measured = FVector::DotProduct(GetActorLocation() - Point, Normal);
+		if (Measured > -100.f && Measured < 200.f)
+		{
+			KinematicRideHeightCm = Measured;
+			bKinematicRideHeightMeasured = true;
+		}
+	}
+}
+
+bool ATrafficCar::IsOverlappingOtherTrafficCar() const
+{
+	const UWorld* World = GetWorld();
+	const USkeletalMeshComponent* VehicleMesh = GetMesh();
+	if (!World || !VehicleMesh)
+	{
+		return false;
+	}
+
+	// Caja orientada a partir de los limites locales de la malla, algo reducida y sin la
+	// parte baja (para no contar el suelo ni roces minimos).
+	const FBoxSphereBounds Local = VehicleMesh->CalcBounds(FTransform::Identity);
+	const FVector Extent(Local.BoxExtent.X * 0.92f, Local.BoxExtent.Y * 0.85f, Local.BoxExtent.Z * 0.6f);
+	if (Extent.X < 10.f || Extent.Y < 10.f)
+	{
+		return false;
+	}
+	const FTransform& T = VehicleMesh->GetComponentTransform();
+	const FVector Center = T.TransformPosition(Local.Origin + FVector(0.f, 0.f, Local.BoxExtent.Z * 0.2f));
+
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_Vehicle);
+	Objects.AddObjectTypesToQuery(ECC_PhysicsBody);
+	Objects.AddObjectTypesToQuery(ECC_Pawn);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(TrafficKinematicExitOverlap), false, this);
+
+	TArray<FOverlapResult> Overlaps;
+	World->OverlapMultiByObjectType(Overlaps, Center, T.GetRotation(), Objects, FCollisionShape::MakeBox(Extent), Params);
+	for (const FOverlapResult& O : Overlaps)
+	{
+		const ATrafficCar* Other = Cast<ATrafficCar>(O.GetActor());
+		if (Other && Other != this && Other->IsPoolActive())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void ATrafficCar::SetKinematicLOD(bool bEnable)
+{
+	if (bEnable == bKinematicLOD)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* VehicleMesh = GetMesh();
+	if (!VehicleMesh || !MoveComp)
+	{
+		return;
+	}
+
+	if (bEnable)
+	{
+		if (!bPoolActive)
+		{
+			return;
+		}
+
+		InitKinematicGeometry();
+
+		KinematicSpeedCmps = FMath::Max(0.f, MoveComp->GetForwardSpeed());
+		KinematicThrottle = FMath::Clamp(MoveComp->GetThrottleInput(), 0.f, 1.f);
+		KinematicBrake = FMath::Clamp(MoveComp->GetBrakeInput(), 0.f, 1.f);
+		KinematicSteer = FMath::Clamp(MoveComp->GetSteeringInput(), -1.f, 1.f);
+
+		bKinematicLOD = true;
+
+		// Sin fisica: el cuerpo pasa a cinematico (sigue colisionando y generando overlaps).
+		// La IA sigue escribiendo los inputs "raw" en MoveComp aunque este desactivado.
+		MoveComp->Deactivate();
+		MoveComp->SetComponentTickEnabled(false);
+		VehicleMesh->SetSimulatePhysics(false);
+
+		// Lejos del jugador no hace falta animar ruedas/esqueleto: el tick de la malla
+		// esqueletal (animacion + RefreshBoneTransforms) era ~1/3 del coste en el benchmark.
+		// Se mantienen colision y overlaps (TrafficSpawnArea usa IsOverlappingActor).
+		VehicleMesh->SetComponentTickEnabled(false);
+
+		bKinematicHasGround = TraceKinematicGround(GetActorLocation(), KinematicGroundPoint, KinematicGroundNormal);
+		KinematicGroundTraceTimer = 0.f;
+
+		VehicleMesh->ComponentVelocity = GetActorForwardVector() * KinematicSpeedCmps;
+	}
+	else
+	{
+		// Activar la fisica dentro de otro coche provoca una depenetracion violenta (vuelcos,
+		// coches montados uno encima de otro). Se espera a que haya hueco, con un limite.
+		const UWorld* World = GetWorld();
+		const double Now = World ? World->GetTimeSeconds() : 0.0;
+		if (bPoolActive && IsOverlappingOtherTrafficCar())
+		{
+			if (KinematicExitBlockedSinceSec < 0.0)
+			{
+				KinematicExitBlockedSinceSec = Now;
+			}
+			if (Now - KinematicExitBlockedSinceSec < 3.0)
+			{
+				return;
+			}
+		}
+		KinematicExitBlockedSinceSec = -1.0;
+		LastPhysicsResumeSec = Now;
+
+		const FVector Velocity = GetActorForwardVector() * KinematicSpeedCmps;
+
+		bKinematicLOD = false;
+
+		VehicleMesh->SetComponentTickEnabled(true);
+		VehicleMesh->SetSimulatePhysics(true);
+		VehicleMesh->SetPhysicsLinearVelocity(Velocity);
+		VehicleMesh->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+		VehicleMesh->WakeAllRigidBodies();
+
+		MoveComp->Activate();
+		MoveComp->SetComponentTickEnabled(true);
+	}
+
+	// Invalida la cache de s (la posicion puede cambiar en este frame).
+	SplineSCacheFrame = MAX_uint64;
+}
+
+void ATrafficCar::TickKinematicMotion(float DeltaTime)
+{
+	CSV_SCOPED_TIMING_STAT(TrafficAI, TickKinematicMotion);
+	SCOPE_CYCLE_COUNTER(STAT_TrafficCarKinematic);
+
+	if (!MoveComp || DeltaTime <= 0.f)
+	{
+		return;
+	}
+
+	const float Dt = FMath::Min(DeltaTime, 0.1f);
+	const UTrafficSettings* Settings = UTrafficSettings::Get();
+
+	// --- Inputs, con las tasas de subida/bajada configuradas en el componente de Chaos ---
+	const float RawThrottle = FMath::Clamp(MoveComp->GetThrottleInput(), 0.f, 1.f);
+	const float RawBrake = FMath::Clamp(MoveComp->GetBrakeInput(), 0.f, 1.f);
+	const float RawSteer = FMath::Clamp(MoveComp->GetSteeringInput(), -1.f, 1.f);
+
+	KinematicThrottle = MoveComp->ThrottleInputRate.InterpInputValue(Dt, KinematicThrottle, RawThrottle);
+	KinematicBrake = MoveComp->BrakeInputRate.InterpInputValue(Dt, KinematicBrake, RawBrake);
+	KinematicSteer = MoveComp->SteeringInputRate.InterpInputValue(Dt, KinematicSteer, RawSteer);
+
+	// --- Longitudinal ---
+	const float MaxAccel = Settings ? Settings->KinematicMaxAccelCmps2 : 300.f;
+	const float MaxBrake = Settings ? Settings->KinematicMaxBrakeCmps2 : 800.f;
+	const float Coast = Settings ? Settings->KinematicCoastDecelCmps2 : 40.f;
+
+	float Accel = KinematicThrottle * MaxAccel - KinematicBrake * MaxBrake;
+	if (KinematicThrottle < 0.01f)
+	{
+		Accel -= Coast;
+	}
+	if (MoveComp->GetHandbrakeInput())
+	{
+		Accel -= MaxBrake;
+	}
+
+	KinematicSpeedCmps = FMath::Max(0.f, KinematicSpeedCmps + Accel * Dt);
+
+	// --- Lateral: modelo de bicicleta con el mismo angulo que aplicaria Chaos ---
+	float SteerFactor = 1.f;
+	if (const UChaosWheeledVehicleMovementComponent* Wheeled = Cast<UChaosWheeledVehicleMovementComponent>(MoveComp))
+	{
+		// Curva "giro maximo vs velocidad (MPH)" del vehiculo, normalizada como hace Chaos.
+		if (const FRichCurve* Curve = Wheeled->SteeringSetup.SteeringCurve.GetRichCurveConst())
+		{
+			if (Curve->GetNumKeys() > 0)
+			{
+				float MinV = 0.f, MaxV = 1.f;
+				Curve->GetValueRange(MinV, MaxV);
+				const float SpeedMPH = KinematicSpeedCmps * 0.0223694f;
+				SteerFactor = MaxV > KINDA_SMALL_NUMBER ? Curve->Eval(SpeedMPH) / MaxV : 1.f;
+			}
+		}
+	}
+
+	// Misma curva de entrada que aplica Chaos al volante (cuadratica por defecto).
+	const float AppliedSteer = const_cast<FVehicleInputRateConfig&>(MoveComp->SteeringInputRate).CalcControlFunction(KinematicSteer);
+	const float SteerRad = FMath::DegreesToRadians(AppliedSteer * KinematicMaxSteerDeg * SteerFactor);
+	const float YawRateRad = KinematicSpeedCmps * FMath::Tan(SteerRad) / FMath::Max(50.f, KinematicWheelbaseCm);
+
+	const FVector CurrentLocation = GetActorLocation();
+	const FRotator CurrentRotation = GetActorRotation();
+
+	const float NewYawDeg = CurrentRotation.Yaw + FMath::RadiansToDegrees(YawRateRad * Dt);
+	const FVector FlatForward = FRotator(0.f, NewYawDeg, 0.f).Vector();
+
+	FVector NewLocation = CurrentLocation + FlatForward * (KinematicSpeedCmps * Dt);
+
+	// --- Vertical: plano del suelo trazado periodicamente ---
+	KinematicGroundTraceTimer -= Dt;
+	if (KinematicGroundTraceTimer <= 0.f)
+	{
+		KinematicGroundTraceTimer = Settings ? Settings->KinematicGroundTraceIntervalSec : 0.1f;
+
+		FVector Point, Normal;
+		if (TraceKinematicGround(NewLocation, Point, Normal))
+		{
+			KinematicGroundPoint = Point;
+			KinematicGroundNormal = Normal;
+			bKinematicHasGround = true;
+		}
+	}
+
+	FVector Up = FVector::UpVector;
+	if (bKinematicHasGround && KinematicGroundNormal.Z > KINDA_SMALL_NUMBER)
+	{
+		const FVector& N = KinematicGroundNormal;
+		const FVector& P0 = KinematicGroundPoint;
+
+		// Z del plano en (x, y) de la nueva posicion
+		const float PlaneZ =
+			P0.Z - (N.X * (NewLocation.X - P0.X) + N.Y * (NewLocation.Y - P0.Y)) / N.Z;
+
+		const float TargetZ = PlaneZ + KinematicRideHeightCm / N.Z;
+		const float ZAlpha = 1.f - FMath::Exp(-15.f * Dt);
+		NewLocation.Z = FMath::Lerp(CurrentLocation.Z, TargetZ, ZAlpha);
+
+		Up = N;
+	}
+
+	const FVector ForwardOnPlane = (FlatForward - FVector::DotProduct(FlatForward, Up) * Up).GetSafeNormal();
+	const FRotator TargetRotation = FRotationMatrix::MakeFromXZ(
+		ForwardOnPlane.IsNearlyZero() ? FlatForward : ForwardOnPlane, Up).Rotator();
+
+	// Yaw directo (lo integra el modelo); pitch/roll suavizados para que no salten al re-trazar.
+	FRotator NewRotation = FMath::RInterpTo(CurrentRotation, TargetRotation, Dt, 10.f);
+	NewRotation.Yaw = TargetRotation.Yaw;
+
+	SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, ETeleportType::None);
+
+	if (USkeletalMeshComponent* VehicleMesh = GetMesh())
+	{
+		VehicleMesh->ComponentVelocity = ForwardOnPlane * KinematicSpeedCmps;
+	}
+}

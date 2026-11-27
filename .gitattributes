@@ -1,0 +1,7 @@
+# Contenido de trafico (coches, nivel de trafico, tunel) por Git LFS, solo en estas carpetas.
+Content/TrafficSystem/** filter=lfs diff=lfs merge=lfs -text
+Content/CustomVehicles/** filter=lfs diff=lfs merge=lfs -text
+Content/Tunel/** filter=lfs diff=lfs merge=lfs -text
+Content/Niagara/** filter=lfs diff=lfs merge=lfs -text
+Content/Blueprint/** filter=lfs diff=lfs merge=lfs -text
+Content/CitySampleVehicles/** filter=lfs diff=lfs merge=lfs -text

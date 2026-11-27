@@ -1,0 +1,10 @@
+Content/AutomotiveMaterials/Masters/M_CarPaint_Master.uasset
+Content/AutomotiveMaterials/Materials/Exterior/CaliperPaint/MI_Caliper_Yellow.uasset
+Content/AutomotiveMaterials/Materials/Exterior/CarPaint/MI_CarPaint_Chocolat.uasset
+Content/AutomotiveMaterials/Materials/Exterior/CarPaint/MI_CarPaint_Gray.uasset
+Content/AutomotiveMaterials/Materials/Exterior/Glass/MI_Glass_Windshield_Tinted.uasset
+Content/AutomotiveMaterials/Materials/Exterior/Lights/MI_Transparent_Cover.uasset
+Content/AutomotiveMaterials/Materials/Exterior/Lights/MI_Transparent_Cover_Tinted_Gold.uasset
+Content/AutomotiveMaterials/Materials/Exterior/Lights/MI_Transparent_Cover_Tinted_Red.uasset
+Content/AutomotiveMaterials/Materials/Exterior/Metal/MI_Metal_Chrome_01.uasset
+Content/AutomotiveMaterials/Materials/Textures/T_Wiper_Mask.uasset

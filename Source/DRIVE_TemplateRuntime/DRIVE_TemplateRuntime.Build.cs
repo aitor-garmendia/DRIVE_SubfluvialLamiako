@@ -22,6 +22,7 @@ public class DRIVE_TemplateRuntime : ModuleRules
 			"RHI",
 			"RenderCore",
 			"ChaosVehicles",
+			"UMG",
 			"DRIVE_Core",
 			"DRIVE_UE"
 		});
