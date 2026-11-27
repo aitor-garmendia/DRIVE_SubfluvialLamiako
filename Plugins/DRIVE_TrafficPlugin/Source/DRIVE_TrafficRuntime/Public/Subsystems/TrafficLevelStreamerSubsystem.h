@@ -23,6 +23,9 @@ public:
 	bool LoadTrafficLevel(const FString& LevelPackage);
 
 private:
+	/** -TrafficQuitarActores=ClaseA,ClaseB: destruye esos actores (o derivados) antes de su BeginPlay y limpia su overlay. */
+	void RemoveActorsByClass(UWorld& InWorld, const FString& ClassList);
+
 	UPROPERTY()
 	TObjectPtr<ULevelStreamingDynamic> Loaded;
 };

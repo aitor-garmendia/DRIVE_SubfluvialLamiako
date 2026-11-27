@@ -8,6 +8,8 @@
 #include "ChaosVehicleMovementComponent.h"
 #include "WheeledVehiclePawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/DefaultPawn.h"
+#include "GameFramework/FloatingPawnMovement.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
@@ -76,7 +78,26 @@ void UTrafficPlayerSubsystem::Tick(float DeltaTime)
 	if (!Mode.IsEmpty() && !bSpawnTried && RunTime > 2.f)
 	{
 		bSpawnTried = true;
-		SpawnTestCar();
+		if (Mode == TEXT("libre"))
+		{
+			PlaceFreeCamera();
+		}
+		else
+		{
+			SpawnTestCar();
+		}
+	}
+	// V: alterna entre conducir el coche de pruebas y la camara libre (volar: WASD + raton, E/Q sube/baja, Mayus rapido).
+	if (!Mode.IsEmpty() && Mode != TEXT("guion") && PC->WasInputKeyJustPressed(EKeys::V))
+	{
+		ToggleFreeCamera();
+	}
+	if (FreePawn && PC->GetPawn() == FreePawn)
+	{
+		if (UFloatingPawnMovement* Move = Cast<UFloatingPawnMovement>(FreePawn->GetMovementComponent()))
+		{
+			Move->MaxSpeed = PC->IsInputKeyDown(EKeys::LeftShift) ? 5000.f : 1500.f;
+		}
 	}
 	if (PlayerCar)
 	{
@@ -84,9 +105,13 @@ void UTrafficPlayerSubsystem::Tick(float DeltaTime)
 		{
 			UpdateScript(DeltaTime);
 		}
-		else
+		else if (PC->GetPawn() == PlayerCar)
 		{
 			UpdateKeyboard(DeltaTime);
+		}
+		else
+		{
+			PlayerCar->SetPlayerInputs(0.f, 1.f, 0.f, true); // aparcado mientras vuelas
 		}
 	}
 	else
@@ -240,7 +265,17 @@ void UTrafficPlayerSubsystem::SpawnTestCar()
 	UCameraComponent* Cam = NewObject<UCameraComponent>(Car, TEXT("PlayerCam"));
 	Cam->SetupAttachment(Arm, USpringArmComponent::SocketName);
 	Cam->RegisterComponent();
+	// El peon volador del modo de juego basico se guarda para la camara libre (tecla V).
+	if (ADefaultPawn* Flyer = Cast<ADefaultPawn>(PC->GetPawn()))
+	{
+		FreePawn = Flyer;
+	}
 	PC->Possess(Car);
+	if (FreePawn)
+	{
+		FreePawn->SetActorHiddenInGame(true);
+		FreePawn->SetActorEnableCollision(false);
+	}
 	PC->SetViewTarget(Car);
 
 	if (USkeletalMeshComponent* M = Car->GetMesh())
@@ -254,6 +289,92 @@ void UTrafficPlayerSubsystem::SpawnTestCar()
 	}
 	UE_LOG(LogTrafficPlayer, Display, TEXT("JUGADOR coche de pruebas (%s) en %s, S=%.0f m, modo %s"),
 		*Cls->GetName(), *Lane->GetActorNameOrLabel(), S / 100.f, *Mode);
+}
+
+APawn* UTrafficPlayerSubsystem::GetOrSpawnFreePawn(const FVector& Loc, const FRotator& Rot)
+{
+	if (!IsValid(FreePawn))
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		FreePawn = GetWorld()->SpawnActor<ADefaultPawn>(ADefaultPawn::StaticClass(), Loc, Rot, Params);
+	}
+	if (FreePawn)
+	{
+		// Invisible y sin colision: atraviesa paredes y no empuja a los coches.
+		FreePawn->SetActorHiddenInGame(true);
+		FreePawn->SetActorEnableCollision(false);
+		FreePawn->SetActorLocationAndRotation(Loc, Rot, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	return FreePawn;
+}
+
+void UTrafficPlayerSubsystem::PlaceFreeCamera()
+{
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	if (!PC)
+	{
+		return;
+	}
+	FVector Loc;
+	FRotator Rot;
+	PC->GetPlayerViewPoint(Loc, Rot);
+	// Mismo punto de salida que el coche: -TrafficPlayerLane=Eje30D_T0_C1 -TrafficPlayerS=20 (m), a 3 m de altura.
+	FString LaneName;
+	if (FParse::Value(FCommandLine::Get(), TEXT("TrafficPlayerLane="), LaneName))
+	{
+		ASplineRoad* Lane = FindLaneByName(LaneName);
+		if (Lane && Lane->Spline)
+		{
+			float SMeters = 20.f;
+			FParse::Value(FCommandLine::Get(), TEXT("TrafficPlayerS="), SMeters);
+			const float S = FMath::Clamp(SMeters * 100.f, 0.f, Lane->Spline->GetSplineLength());
+			Loc = Lane->Spline->GetLocationAtDistanceAlongSpline(S, ESplineCoordinateSpace::World) + FVector(0.f, 0.f, 300.f);
+			Rot = FRotator(-8.f, Lane->Spline->GetDirectionAtDistanceAlongSpline(S, ESplineCoordinateSpace::World).Rotation().Yaw, 0.f);
+		}
+		else
+		{
+			UE_LOG(LogTrafficPlayer, Warning, TEXT("JUGADOR no existe el carril %s: la camara libre sale donde estaba"), *LaneName);
+		}
+	}
+	if (ADefaultPawn* Flyer = Cast<ADefaultPawn>(PC->GetPawn()))
+	{
+		FreePawn = Flyer;
+	}
+	if (APawn* Free = GetOrSpawnFreePawn(Loc, Rot))
+	{
+		if (PC->GetPawn() != Free)
+		{
+			PC->Possess(Free);
+		}
+		PC->SetControlRotation(Rot);
+	}
+	UE_LOG(LogTrafficPlayer, Display, TEXT("JUGADOR camara libre en %s (WASD + raton, E/Q sube/baja, Mayus rapido)"), *Loc.ToString());
+}
+
+void UTrafficPlayerSubsystem::ToggleFreeCamera()
+{
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	if (!PC)
+	{
+		return;
+	}
+	if (IsValid(PlayerCar) && PC->GetPawn() != PlayerCar)
+	{
+		PC->Possess(PlayerCar);
+		PC->SetViewTarget(PlayerCar);
+		UE_LOG(LogTrafficPlayer, Display, TEXT("JUGADOR vuelve al coche de pruebas"));
+		return;
+	}
+	FVector Loc;
+	FRotator Rot;
+	PC->GetPlayerViewPoint(Loc, Rot);
+	if (APawn* Free = GetOrSpawnFreePawn(Loc, Rot))
+	{
+		PC->Possess(Free);
+		PC->SetControlRotation(Rot);
+		UE_LOG(LogTrafficPlayer, Display, TEXT("JUGADOR camara libre (V para volver al coche)"));
+	}
 }
 
 void UTrafficPlayerSubsystem::UpdateKeyboard(float DeltaTime)

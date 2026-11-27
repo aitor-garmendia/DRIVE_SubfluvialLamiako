@@ -7,6 +7,8 @@
 //   con camara de persecucion. Clase con -TrafficPlayerClass=<ruta de la clase>.
 // - Jugador con guion (-TrafficPlayer=guion, en AutoviaES): crucero, frenazo hasta parar en el carril, arranque,
 //   cambio de carril brusco y frenazo parcial, midiendo choques, hueco minimo y TTC de los coches de detras.
+// - Camara libre (-TrafficPlayer=libre): vuela con WASD + raton, E/Q sube/baja, Mayus rapido; sin colision. Sale en
+//   -TrafficPlayerLane/-TrafficPlayerS si se dan. Con el coche de pruebas, la tecla V alterna entre conducir y volar.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -34,6 +36,9 @@ public:
 
 private:
 	void SpawnTestCar();
+	void PlaceFreeCamera();
+	void ToggleFreeCamera();
+	APawn* GetOrSpawnFreePawn(const FVector& Loc, const FRotator& Rot);
 	void UpdateKeyboard(float DeltaTime);
 	void UpdateScript(float DeltaTime);
 	void UpdateProxy(APawn* Pawn);
@@ -50,6 +55,10 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ATrafficCar> Proxy;
+
+	/** Peon volador de la camara libre. */
+	UPROPERTY(Transient)
+	TObjectPtr<APawn> FreePawn;
 
 	TWeakObjectPtr<APawn> ProxyTarget;
 	FString Mode;
