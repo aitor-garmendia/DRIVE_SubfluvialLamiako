@@ -11,7 +11,6 @@ import red_marcas as RM
 import red_tunel as RT
 _modo = os.environ.get("RED", "marcas")
 red = RT.generar() if _modo == "tunel" else (RM.generar() if _modo == "marcas" else R.generar()); piezas = red.piezas; ejes = red.ejes
-todos = list(lxgeo.load(r'E:/MAIN/DRIVE/MOTODRIVE/MOISEBIM/TSL.xml').iter(lxgeo.NS + 'Alignment'))
 
 CARRIL = '#c89600'
 col = {'enlace': '#1060ff', 'mid': CARRIL, 'merge': '#e08000', 'aux': '#00a0a0', 'exit': CARRIL, 'approach': CARRIL,
@@ -67,12 +66,13 @@ def fig(nombre, box, marcas=True):
             ax.plot(P[0, 0], P[0, 1], 'o', mfc='none', mec='g', ms=8, mew=2, zorder=4)
         if p.merge_target is not None:
             ax.plot(P[-1, 0], P[-1, 1], 's', mfc='none', mec='#e08000', ms=7, zorder=4)
-    # ejes de definicion geometrica en planta (LandXML), tal cual vienen en el fichero
-    for al in todos:
-        G = np.array(lxgeo.sample_plan(al, 1.0))
-        viario = R.es_viario(al)
-        ax.plot(G[:, 1], G[:, 2], '-.' if viario else ':', color='#00a020' if viario else '#90c090',
-                lw=1.3 if viario else 0.8, zorder=2)
+    # ejes en planta: verde = trazado actual (Para_Drive.xml), oliva = solo en TSL.xml (2022, p.ej. Eje30);
+    # gris punteado = el mismo eje en TSL.xml cuando ha cambiado
+    for e in ejes:
+        ax.plot(e.pe, e.pn, '-.', color='#00a020' if e.nuevo is not None else '#a0a000', lw=1.3, zorder=2)
+        if e.nuevo is not None:
+            Gv = np.array(lxgeo.sample_plan(e.al, 1.0))
+            ax.plot(Gv[:, 1], Gv[:, 2], ':', color='#909090', lw=1.0, zorder=2)
     for c in red.cruces:
         P = c['exits'][0].pts[0]; ax.plot(P[0], P[1], 'D', mfc='none', mec='k', ms=7, zorder=4)
     for e in ejes:
@@ -80,7 +80,7 @@ def fig(nombre, box, marcas=True):
         if box[0] < e.pe[i] < box[2] and box[1] < e.pn[i] < box[3]:
             ax.text(e.pe[i], e.pn[i], e.name, fontsize=8, color='navy', zorder=6)
     ax.set_xlim(box[0], box[2]); ax.set_ylim(box[1], box[3]); ax.set_aspect('equal'); ax.grid(alpha=.3)
-    ax.set_title(nombre + '\nverde raya-punto: eje en planta (LandXML) | amarillo: carril deducido | azul: curva de enlace | morado: glorieta | '
+    ax.set_title(nombre + '\nverde raya-punto: eje actual (Para_Drive.xml), oliva: solo TSL.xml, gris punteado: eje viejo | amarillo: carril deducido | azul: curva de enlace | morado: glorieta | '
                  'naranja: incorporacion | cian: carril auxiliar\nmarcas IFC: negro continua, gris discontinua, rojo ceda/stop, '
                  'rosa flechas, marron cebreado | o roja R-301 velocidad, v roja R-1 ceda | x roja: final abierto, o verde: fuente', fontsize=10)
     f.tight_layout(); f.savefig('capturas/' + nombre + '.png'); plt.close(f)

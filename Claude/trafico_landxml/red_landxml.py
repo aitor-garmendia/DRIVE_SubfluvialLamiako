@@ -9,7 +9,7 @@
   un anillo = entrada/salida de glorieta con curva hasta el anillo. Lo que queda: fuentes y sumideros del borde.
 Salida en UTM (E, N, Z en m). a_ue() la pasa al formato de TrafficCircuitMapCommandlet (version 2).
 """
-import math, sys, collections, json
+import math, sys, os, collections, json
 import numpy as np
 sys.path.insert(0, __file__.replace('\\', '/').rsplit('/', 1)[0])
 import lxgeo
@@ -26,7 +26,8 @@ def n_carriles(w):
 
 def es_viario(al):
     d = (al.get('desc') or '').upper(); n = int(al.get('name')[3:])
-    return not d.startswith('ACUERDO') and not (136 <= n <= 147)
+    # 136-147 y 163-230: galerias y pasos entre tubos (rectas de 13-28 m); BIDEGORRI: carril bici
+    return not d.startswith('ACUERDO') and not (136 <= n <= 147) and not (163 <= n <= 230) and 'BIDEGORRI' not in d
 
 def es_anillo(al):
     cg = list(al.find(lxgeo.NS + 'CoordGeom'))
@@ -51,8 +52,40 @@ def velocidad(al):
 def ang(a, b):
     return abs((a - b + math.pi) % (2 * math.pi) - math.pi)
 
+# Trazado actual (Istram, proyecto Subfluvial_20241115_Comp_Art_Ba, exportado 27-11-2026): solo planta y rasante, sin
+# secciones ni Eje30. Es el trazado de los IFC de marcas viales (PK de las marcas: error 0-1 m frente a 9-34 m del TSL.xml
+# en los ejes rediseñados 36, 72, 101-106, 111, 113 y 118).
+TRAZADO = os.environ.get('TRAZADO_XML', r'E:/MAIN/DRIVE/MOTODRIVE/MOISEBIM/Para_Drive.xml') or None   # TRAZADO_XML= -> solo TSL.xml
+DESVIO_MAX_SECCION_M = 15.0
+
+def recolocar_secciones(S, al, nuevo, Pn):
+    """Secciones del eje viejo pasadas al eje nuevo: cada seccion se situa por su punto en planta (no por su PK, que
+    cambia si el eje cambia de longitud), los offsets se corrigen con la separacion entre ejes y la cota con la diferencia
+    de rasantes. Las que caen a mas de DESVIO_MAX_SECCION_M del eje nuevo o fuera de el se descartan (alli mandan las marcas)."""
+    from scipy.spatial import cKDTree
+    Po = np.array(lxgeo.sample_plan(al, 0.5))
+    zo = lxgeo.profile(al); zn = lxgeo.profile(nuevo)
+    kd = cKDTree(Pn[:, 1:3])
+    out = []
+    for sta, pts in S:
+        e = float(np.interp(sta, Po[:, 0], Po[:, 1])); n = float(np.interp(sta, Po[:, 0], Po[:, 2]))
+        _, i = kd.query((e, n))
+        h = Pn[i, 3]; vx, vy = e - Pn[i, 1], n - Pn[i, 2]
+        lon = vx * math.cos(h) + vy * math.sin(h); off = vx * math.sin(h) - vy * math.cos(h)
+        s_new = Pn[i, 0] + lon
+        if abs(off) > DESVIO_MAX_SECCION_M or s_new < Pn[0, 0] - 1.0 or s_new > Pn[-1, 0] + 1.0:
+            continue
+        try:
+            dz = zn(s_new) - zo(sta)
+        except ZeroDivisionError:
+            dz = 0.0
+        out.append((float(s_new), [(o + off, z + dz, c) for o, z, c in pts]))
+    out.sort(key=lambda x: x[0])
+    return out
+
 HUECO_SIN_BORDE_M = 25.0
 PENDIENTE_LATERAL_MAX = 0.1   # m de desplazamiento lateral del carril por m de avance
+HUECO_MISMO_EJE_M = 60.0      # final -> comienzo del mismo eje y sentido: se empalman hasta esta distancia
 
 def cadena_principal(pts):
     """Puntos de la seccion desde el eje hacia cada lado mientras el offset no retrocede (quita pliegues de talud)."""
@@ -87,14 +120,20 @@ def quitar_huecos_sin_borde(S, max_m):
 
 
 class Eje:
-    def __init__(self, al):
-        self.al = al; self.name = al.get('name'); self.desc = al.get('desc') or ''
-        self.anillo = es_anillo(al); self.speed = velocidad(al)
+    def __init__(self, al, nuevo=None):
+        """al: eje del LandXML con secciones (TSL.xml, 2022). nuevo: el mismo eje en el LandXML de trazado actual
+        (Para_Drive.xml, sin secciones): si esta, manda en planta y rasante y las secciones viejas se recolocan sobre el."""
+        geo = nuevo if nuevo is not None else al
+        self.al = al; self.nuevo = nuevo; self.name = al.get('name')
+        self.desc = al.get('desc') or (nuevo.get('desc') if nuevo is not None else '') or ''
+        self.anillo = es_anillo(geo); self.speed = velocidad(al)
         self.doble = any(k in self.desc.lower() for k in DOBLE_SENTIDO)
-        P = np.array(lxgeo.sample_plan(al, 0.5))
+        P = np.array(lxgeo.sample_plan(geo, 0.5))
         self.ps, self.pe, self.pn = P[:, 0], P[:, 1], P[:, 2]
         self.ph = np.unwrap(P[:, 3])
         S = sorted(lxgeo.sections(al), key=lambda x: x[0])
+        if nuevo is not None and S:
+            S = recolocar_secciones(S, al, nuevo, P)
         # Solo la cadena principal de cada seccion: en algunas (p.ej. Eje30 PK 3744-3749) Istram anade puntos de talud
         # y excavacion (R100.x, R601) que vuelven hacia el eje por debajo de la calzada; ordenados por offset se
         # mezclaban con el firme y la cota del carril caia hasta 4 m.
@@ -177,9 +216,16 @@ class Pieza:
 
 
 class Red:
-    def __init__(self, path):
+    def __init__(self, path, path_trazado=TRAZADO):
         root = lxgeo.load(path)
-        self.ejes = [Eje(a) for a in root.iter(lxgeo.NS + 'Alignment') if es_viario(a)]
+        nuevos = {}
+        if path_trazado:
+            nuevos = {a.get('name'): a for a in lxgeo.load(path_trazado).iter(lxgeo.NS + 'Alignment')}
+        self.ejes = [Eje(a, nuevos.get(a.get('name'))) for a in root.iter(lxgeo.NS + 'Alignment') if es_viario(a)]
+        self.ejes_trazado = sorted(e.name for e in self.ejes if e.nuevo is not None)
+        # ejes que solo estan en el trazado actual (sin secciones): solo tendran carriles si tienen marcas viales
+        viejos = {e.name for e in self.ejes}
+        self.ejes += [Eje(a) for n, a in nuevos.items() if n not in viejos and es_viario(a)]
         self.piezas = []; self.cruces = []; self.glorietas = []; self.notas = []
         self.pend_drop = []; self.pend_new = []
         self._ids = collections.Counter()
@@ -397,10 +443,15 @@ class Red:
                     continue
                 v = b.p0 - a.p1; d = math.hypot(v[0], v[1])
                 mismo = a.eje is not None and a.eje is b.eje and a.carr == b.carr
-                if d > (30.0 if mismo else 8.0) or abs(v[2]) > 1.5 or ang(a.heads[-1], b.heads[0]) > math.radians(40):
+                # mismo eje: hasta 60 m (cortes de las marcas bajo estructuras, p.ej. Eje33 bajo Artaza: 26-42 m), con
+                # desnivel segun la pendiente (rampas del 6-8 %) y poco desplazamiento lateral
+                if d > (HUECO_MISMO_EJE_M if mismo else 8.0) or abs(v[2]) > max(1.5, 0.08 * d) \
+                        or ang(a.heads[-1], b.heads[0]) > math.radians(40):
                     continue
                 lon = v[0] * math.cos(a.heads[-1]) + v[1] * math.sin(a.heads[-1])
                 if lon < -3.0:
+                    continue
+                if mismo and d > 30.0 and abs(-v[0] * math.sin(a.heads[-1]) + v[1] * math.cos(a.heads[-1])) > 6.0:
                     continue
                 pares[a].append((d, b))
         # componentes conexas finales<->comienzos
@@ -431,7 +482,15 @@ class Red:
                     emp.append((a, min(S, key=lambda b: math.hypot(*(b.p0[:2] - a.p1[:2])))))
                 for b in S:                      # comienzos sin pareja: del final mas cercano (desdoble)
                     if not any(bb is b for _, bb in emp):
-                        emp.append((min(E, key=lambda a: math.hypot(*(b.p0[:2] - a.p1[:2]))), b))
+                        a = min(E, key=lambda a: math.hypot(*(b.p0[:2] - a.p1[:2])))
+                        v = b.p0 - a.p1
+                        lt = abs(-v[0] * math.sin(a.heads[-1]) + v[1] * math.cos(a.heads[-1]))
+                        lon = v[0] * math.cos(a.heads[-1]) + v[1] * math.sin(a.heads[-1])
+                        if lt > 0.8 and lon < 5.0 * lt:
+                            # desdoble demasiado brusco (Eje120D_M2 -> Eje31D_T0_C0: 3,3 m de lado en 3,9 m; 12
+                            # accidentes en 5 min): ese comienzo lo resuelven las fases C/D (p.ej. el Eje122 entra en el)
+                            continue
+                        emp.append((a, b))
             for a, b in emp:
                 v = b.p0 - a.p1; d = math.hypot(v[0], v[1])
                 lt = abs(-v[0] * math.sin(a.heads[-1]) + v[1] * math.cos(a.heads[-1]))
@@ -447,6 +506,25 @@ class Red:
                         a.pts = a.pts[:j + 1]; a.heads = a.heads[:j + 1]
                 c = self.enlace(a.pts[-1], a.heads[-1], b.pts[0], b.heads[0], f"E_{a.id}_{b.id}", min(a.speed, b.speed))
                 self.link(a, c); self.link(c, b)
+        # B2) carril que nace dentro de un eje (desdoble) con otro que acaba justo antes y alineado: es su continuacion
+        # (Eje107 -> carril interior del lazo del Eje106; si no, el 107 se metia en el exterior y el exterior se
+        # desdoblaba al interior: dos curvas cruzadas en X y choques)
+        for p in [x[0] for x in self.pend_new] + [x[0] for x in getattr(self, 'nuevos_marcas', [])]:
+            if p not in self.piezas or p.prev:
+                continue
+            best = None
+            for a in self.piezas:
+                if a is p or a.next or a.closed or a in drop or a.kind != 'carril':
+                    continue
+                v = p.p0 - a.p1; h = a.heads[-1]
+                lon = v[0] * math.cos(h) + v[1] * math.sin(h); lat = -v[0] * math.sin(h) + v[1] * math.cos(h)
+                if 0.0 < lon <= 20.0 and abs(lat) <= 2.5 and abs(v[2]) <= 1.0 and ang(h, p.heads[0]) < math.radians(30):
+                    if best is None or lon < best[0]:
+                        best = (lon, a)
+            if best:
+                a = best[1]
+                c = self.enlace(a.pts[-1], a.heads[-1], p.pts[0], p.heads[0], f"E_{a.id}_{p.id}", min(a.speed, p.speed))
+                self.link(a, c); self.link(c, p)
         # F) (antes que C/D: lo que acaba junto a un anillo entra en el) glorietas
         for ring in [p for p in self.piezas if p.closed]:
             self._glorieta(ring)

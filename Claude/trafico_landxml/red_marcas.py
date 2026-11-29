@@ -21,6 +21,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 NPZ = [os.path.join(AQUI, 'marcas_artaza.npz'), os.path.join(AQUI, 'marcas_ballonti.npz')]
 EXCLUIR_EJES = {109}           # bidegorri
 GAP_MIN, GAP_MAX = 2.4, 7.0
+MEDIANA_MAX_M = 8.0
 
 
 def tipo(code):
@@ -152,7 +153,7 @@ class RedMarcas(Red):
             return
         S = np.arange(math.floor(s0), s1 + 0.01, PASO)
         doble = eje.doble or any('I' in sec[1] for sec in eje.secs)
-        estaciones = []
+        filas = []
         for s in S:
             cortes = []
             for l in L:
@@ -167,23 +168,45 @@ class RedMarcas(Red):
                         ded[-1] = (ded[-1][0], 'C', *ded[-1][2:])
                     continue
                 ded.append(c)
-            e, nn, h = eje.plano(s)
-            nx, ny = math.sin(h), -math.cos(h)
-            lanes = []; corte_mediana = 0.0; mediana = None
+            corte_mediana = None; mediana = None
             if doble:
                 # separacion de sentidos segun el lado del eje NUEVO (propiedad de cada linea)
                 for a, b in zip(ded, ded[1:]):
                     if str(a[3]).startswith('Izq') and str(b[3]).startswith('Der'):
                         borde = lambda c: c[4].startswith(('C_M.2.5', 'C_M.2.6'))
-                        if borde(a) and borde(b):
+                        if borde(a) and borde(b) and b[0] - a[0] <= MEDIANA_MAX_M:
                             mediana = (a[0], b[0]); corte_mediana = (a[0] + b[0]) / 2
+                        elif borde(a) and borde(b):
+                            # dos bordes a mas de 8 m sin nada entre medias: faltan lineas (Eje104 PK 52), no es mediana
+                            corte_mediana = None
                         else:
                             corte_mediana = a[0] if not borde(a) else b[0]
                         break
+            filas.append([s, ded, mediana, corte_mediana])
+        # Estaciones sin mediana de verdad (dos bordes continuos): junto a una glorieta el "Lado eje" de las marcas no es
+        # fiable (Eje104 PK 34-55: la calzada de salida viene como "Izq") y el eje nuevo va por el centro del anillo.
+        # Si a <= 40 m hay una estacion con mediana de dos bordes y el corte difiere en mas de 1,5 m, manda esa mediana.
+        con = [(f[0], f[3]) for f in filas if f[2] is not None]
+        for f in filas:
+            if f[2] is not None:
+                continue
+            cerca = min(con, key=lambda c: abs(c[0] - f[0])) if con else None
+            if cerca and abs(cerca[0] - f[0]) <= 40.0 and (f[3] is None or abs(f[3] - cerca[1]) > 1.5):
+                f[3] = cerca[1]
+            elif f[3] is None:
+                f[3] = 0.0
+        estaciones = []
+        for s, ded, mediana, corte_mediana in filas:
+            e, nn, h = eje.plano(s)
+            nx, ny = math.sin(h), -math.cos(h)
+            lanes = []
             for a, b in zip(ded, ded[1:]):
                 g = b[0] - a[0]
                 if mediana is not None and a[0] == mediana[0]:
                     continue
+                if (doble and a[0] < corte_mediana < b[0] and a[4].startswith(('C_M.2.5', 'C_M.2.6'))
+                        and b[4].startswith(('C_M.2.5', 'C_M.2.6'))):
+                    continue    # hueco entre dos bordes que contiene el corte de sentidos: la mediana, no un carril
                 if not (GAP_MIN <= g <= GAP_MAX):
                     continue
                 om = (a[0] + b[0]) / 2
@@ -255,6 +278,9 @@ class RedMarcas(Red):
                 continue
             st = t['st']
             om = np.array([(x[1] + x[2]) / 2 for x in st]); zm = np.array([(x[3] + x[4]) / 2 for x in st])
+            if len(om) >= 5:
+                # mediana de 5: quita picos de una o dos estaciones (zigzag de 3-8 m al nacer Eje65D_M4)
+                om = np.array([np.median(om[max(0, i - 2):i + 3]) for i in range(len(om))])
             if len(om) >= 3:
                 om[1:-1] = (om[:-2] + om[1:-1] + om[2:]) / 3
             pts = []; hs = []
@@ -390,6 +416,7 @@ class RedMarcas(Red):
         nuevos = [(p, v) for (p, v, _) in self.pend_new if getattr(p, 'marcas', False)]
         self.pend_new = [e for e in self.pend_new if not getattr(e[0], 'marcas', False)]
         self._proteger = {p for p, _ in nuevos}
+        self.nuevos_marcas = nuevos     # Red.enlazar (paso B2) los empalma con un final alineado justo detras
         # los anillos interiores no reciben enlaces de Red.enlazar (solo el exterior)
         interiores = [q for v in self.anillos_extra.values() for q in v]
         for q in interiores:
@@ -490,9 +517,22 @@ class RedMarcas(Red):
                 W = np.array(w.pts); acum = np.r_[0, np.cumsum(np.hypot(np.diff(W[:, 0]), np.diff(W[:, 1])))]
                 j = int(np.searchsorted(acum, 18.0))
                 if j >= len(w.pts) - 3:
+                    # demasiado corto para nacer del primero (Eje104 en Portu: 16 m): sale tambien del anillo exterior
+                    q = punto_anillo(ring, w.p0, False)
+                    pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[0], w.heads[0])
+                    w.pts = pts[:-1] + w.pts; w.heads = hs[:-1] + w.heads
+                    w.role = 'rb_exit'; w.prev.append(ring); w.source = False
+                    g['exits'].append(w)
                     continue
                 w.pts = w.pts[j:]; w.heads = w.heads[j:]
                 self._desdobles([(w, v)])
+                if not w.prev:
+                    # el desdoble no tiene sitio (Eje71 en Artaza): sale tambien del anillo exterior
+                    q = punto_anillo(ring, w.p0, False)
+                    pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[0], w.heads[0])
+                    w.pts = pts[:-1] + w.pts; w.heads = hs[:-1] + w.heads
+                    w.role = 'rb_exit'; w.prev.append(ring); w.source = False
+                    g['exits'].append(w)
         self.glorietas.append(g)
         self.glorietas += gi
 
@@ -583,7 +623,7 @@ def a_ue(red):
     for g in doc['glorietas']:
         n = 1 + len([x for x in red.glorietas if x.get('outer') == g['id']])
         g['ring_lanes_real'] = n
-    doc['origen'] = 'Marcas viales de TSL-CA-GE TrazadoArtaza/TrazadoBallonti (IFC Istram) + ejes TSL.xml (LandXML 2022)'
+    doc['origen'] = 'Marcas viales de TSL-CA-GE TrazadoArtaza/TrazadoBallonti (IFC Istram) + ejes de Para_Drive.xml (trazado 2024) y secciones de TSL.xml (LandXML 2022)'
     return doc
 
 

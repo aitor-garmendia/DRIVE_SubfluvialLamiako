@@ -24,12 +24,18 @@ def sample_plan(al, step=1.0):
             for i in range(n):
                 t = i / (n - 1); pts.append((s0 + t * L, S[0] + t * (E[0] - S[0]), S[1] + t * (E[1] - S[1]), h))
         elif tag == 'Curve':
+            # De Start a End alrededor de Center, con el radio pasando de |S-C| a |E-C|: algunas curvas de Istram no
+            # cierran (Eje65 PK 222,7: radio 695 y End a 687 m del centro) y con R y L/R el eje saltaba 8 m al final.
             C = _pt(g.find(NS + 'Center')); R = float(g.get('radius'))
-            a0 = _ang((S[0] - C[0], S[1] - C[1]))
-            sw = L / R * (1 if g.get('rot') == 'ccw' else -1)
+            a0 = _ang((S[0] - C[0], S[1] - C[1])); a1 = _ang((E[0] - C[0], E[1] - C[1]))
+            sg = 1 if g.get('rot') == 'ccw' else -1
+            sw = sg * ((sg * (a1 - a0)) % (2 * math.pi))
+            if abs(sw) < 1e-9 or abs(abs(sw) * R - L) > max(1.0, 0.2 * L):
+                sw = sg * L / R          # extremos que no cuadran con la longitud: como antes
+            r0 = math.hypot(S[0] - C[0], S[1] - C[1]); r1 = math.hypot(E[0] - C[0], E[1] - C[1])
             for i in range(n):
-                t = i / (n - 1); a = a0 + sw * t
-                pts.append((s0 + t * L, C[0] + R * math.cos(a), C[1] + R * math.sin(a), a + (math.pi / 2 if sw > 0 else -math.pi / 2)))
+                t = i / (n - 1); a = a0 + sw * t; r = r0 + (r1 - r0) * t
+                pts.append((s0 + t * L, C[0] + r * math.cos(a), C[1] + r * math.sin(a), a + (math.pi / 2 if sw > 0 else -math.pi / 2)))
         elif tag == 'Spiral':
             PI = _pt(g.find(NS + 'PI'))
             h0 = _ang((PI[0] - S[0], PI[1] - S[1]))
