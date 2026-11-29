@@ -8,6 +8,7 @@ import red_landxml as RL
 
 EJES = {30, 31, 32, 33, 34, 35, 36, 37, 100, 105, 106, 111, 120, 121, 122}
 CORTE_GLORIETA_M = 30.0
+INCORPORACION_MIN_M = 60.0
 
 
 def n_eje(p):
@@ -40,14 +41,15 @@ def solo_tunel(red):
     for p in list(red.piezas):
         if p in fuera:
             continue
-        # cortar antes / despues de la glorieta
-        if p.role == 'rb_approach' or any(q in anillos for q in p.next):
+        # cortar antes / despues de la glorieta. Solo las piezas que tocan el anillo: un acceso partido en dos conserva
+        # el papel 'rb_approach' en su primera mitad y se recortaba tambien (hueco de 30 m en Eje100D_M0 -> M0b).
+        if any(q in anillos for q in p.next):
             if not recortar(p, CORTE_GLORIETA_M, False):
                 fuera.add(p); continue
             for q in [q for q in p.next if q in anillos]:
                 red.unlink(p, q)
             p.role = 'exit'
-        if p.role == 'rb_exit' or any(q in anillos for q in p.prev):
+        if any(q in anillos for q in p.prev):
             if not recortar(p, CORTE_GLORIETA_M, True):
                 fuera.add(p); continue
             p.prev = [q for q in p.prev if q not in anillos]
@@ -55,6 +57,11 @@ def solo_tunel(red):
     for p in fuera:
         if p in red.piezas:
             red.quitar(p)
+    # Incorporaciones cortas sin nada detras (quedan como entrada de coches tras el recorte): los coches aparecerian en
+    # un carril de 26 m que se pierde y tendrian que incorporarse nada mas nacer (Eje106D_M1). Fuera.
+    for p in [p for p in red.piezas if p.merge_target is not None and not p.prev and p.length() < INCORPORACION_MIN_M]:
+        red.notas.append(f"{p.id}: incorporacion de {p.length():.0f} m sin entrada, se quita")
+        red.quitar(p)
     red.glorietas = []
     red.cruces = [c for c in red.cruces if all(q in red.piezas for q, _ in c['entries']) and all(x in red.piezas for x in c['exits'])]
     # entradas y salidas del borde

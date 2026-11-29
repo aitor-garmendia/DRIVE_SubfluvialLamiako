@@ -51,6 +51,40 @@ def velocidad(al):
 def ang(a, b):
     return abs((a - b + math.pi) % (2 * math.pi) - math.pi)
 
+HUECO_SIN_BORDE_M = 25.0
+PENDIENTE_LATERAL_MAX = 0.1   # m de desplazamiento lateral del carril por m de avance
+
+def cadena_principal(pts):
+    """Puntos de la seccion desde el eje hacia cada lado mientras el offset no retrocede (quita pliegues de talud)."""
+    if len(pts) < 2:
+        return pts
+    o = [p[0] for p in pts]
+    if o[-1] < o[0]:
+        pts = pts[::-1]; o = o[::-1]
+    i0 = min(range(len(o)), key=lambda i: abs(o[i]))
+    a = i0
+    while a > 0 and o[a - 1] <= o[a]:
+        a -= 1
+    b = i0
+    while b < len(o) - 1 and o[b + 1] >= o[b]:
+        b += 1
+    return pts[a:b + 1]
+
+def quitar_huecos_sin_borde(S, max_m):
+    """Quita las secciones sin L2 ni R2 que forman un hueco de <= max_m entre secciones con bordes."""
+    tiene = [any(c in ('L2', 'R2') for _, _, c in p) for _, p in S]
+    quitar = set(); i = 0
+    while i < len(S):
+        if tiene[i]:
+            i += 1; continue
+        j = i
+        while j < len(S) and not tiene[j]:
+            j += 1
+        if i > 0 and j < len(S) and S[j][0] - S[i - 1][0] <= max_m:
+            quitar.update(range(i, j))
+        i = j
+    return [s for k, s in enumerate(S) if k not in quitar]
+
 
 class Eje:
     def __init__(self, al):
@@ -61,6 +95,13 @@ class Eje:
         self.ps, self.pe, self.pn = P[:, 0], P[:, 1], P[:, 2]
         self.ph = np.unwrap(P[:, 3])
         S = sorted(lxgeo.sections(al), key=lambda x: x[0])
+        # Solo la cadena principal de cada seccion: en algunas (p.ej. Eje30 PK 3744-3749) Istram anade puntos de talud
+        # y excavacion (R100.x, R601) que vuelven hacia el eje por debajo de la calzada; ordenados por offset se
+        # mezclaban con el firme y la cota del carril caia hasta 4 m.
+        S = [(sta, cadena_principal(pts)) for sta, pts in S]
+        # Secciones sin bordes de calzada (ni L2 ni R2) en huecos cortos entre secciones con bordes: faltan datos, no
+        # se estrecha la calzada. Se ignoran y se interpola entre las vecinas (si no, los carriles se juntaban en el eje).
+        S = quitar_huecos_sin_borde(S, HUECO_SIN_BORDE_M)
         self.secs = []
         for sta, pts in S:
             cd = {}
@@ -213,6 +254,7 @@ class Red:
         lanes = []
         for k in range(n):
             pts = []; hs = []
+            offs = []
             for (s, l, r, zf, _) in D:
                 w = r - l
                 lw = LANE_W if w / n >= LANE_W else w / n
@@ -231,6 +273,13 @@ class Red:
                     else:
                         kk = n - 1 - k
                         o = l + (kk + 0.5) * lw if kk < n - 1 else (l + (n - 1) * lw + r) / 2
+                offs.append(o)
+            # Un salto brusco del borde (R2 de 7 a 8,7 m en una seccion) movia de golpe el carril que va centrado en el
+            # ancho sobrante: quiebros de hasta 70 grados. Variacion lateral limitada a 1:10, como una transicion.
+            for i in range(1, len(offs)):
+                ds = max(D[i][0] - D[i - 1][0], 1e-3) * PENDIENTE_LATERAL_MAX
+                offs[i] = min(max(offs[i], offs[i - 1] - ds), offs[i - 1] + ds)
+            for (s, l, r, zf, _), o in zip(D, offs):
                 e, nn, h = eje.plano(s)
                 pts.append((e + o * math.sin(h), nn - o * math.cos(h), zf(o))); hs.append(h)
             if key == 'I':
@@ -444,7 +493,7 @@ class Red:
                 else:
                     p.right = vec
         for p, va, vb in self.pend_new:
-            if p.prev or len(p.pts) < 6:
+            if p not in self.piezas or va not in self.piezas or p.prev or len(p.pts) < 6:
                 continue
             j = min(10, len(p.pts) - 3)
             Pa, Pb = self.cortar(p, j)
