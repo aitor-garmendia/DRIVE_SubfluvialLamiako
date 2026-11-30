@@ -22,6 +22,9 @@ NPZ = [os.path.join(AQUI, 'marcas_artaza.npz'), os.path.join(AQUI, 'marcas_ballo
 EXCLUIR_EJES = {109}           # bidegorri
 GAP_MIN, GAP_MAX = 2.4, 7.0
 MEDIANA_MAX_M = 8.0
+UNION_ANILLO_M = (6.0, 9.0, 12.0, 16.0, 20.0, 25.0, 30.0)   # avances a probar desde donde el rumbo corta el anillo
+RADIO_UNION_M = 12.0          # radio minimo de la curva de entrada/salida de glorieta
+VECINO_TARDE_M = 15.0         # vecino que empieza mas tarde que esto: hasta ahi no hay cambio de carril hacia el
 
 
 def tipo(code):
@@ -425,9 +428,13 @@ class RedMarcas(Red):
         for q in interiores:
             q.closed = True; self.piezas.append(q)
         self._desdobles(nuevos)
+        self._carriles_que_se_pierden()
         self._lado_incorporaciones()
-        self._stoplines()
         self._dedup()
+        self._vecinos_parciales()
+        self._reajustar_incorporaciones()
+        self._validar_referencias()
+        self._stoplines()       # despues de validar: la linea de ceda se busca en la pieza que de verdad llega al anillo
 
     def _desdobles(self, nuevos):
         for p, v in nuevos:
@@ -442,6 +449,97 @@ class RedMarcas(Red):
             Va.next_w[Va.next.index(Vb)] = 0.7
             self.link(Va, c, 0.3); self.link(c, p)
             p.source = False; p.role = 'aux'
+
+    def _reajustar_incorporaciones(self):
+        """Carril que se pierde: rol 'merge' aunque haya nacido como desdoble ('aux' de _desdobles lo pisaba y el plugin
+        lo trataba como final de carril: Eje70D_M3, 11 coches siguiendo recto en 5 min). Y el destino, en la pieza que
+        de verdad tiene al lado al final (tras partir piezas podia quedar en un trozo que acaba justo ahi)."""
+        for p in self.piezas:
+            t = p.merge_target
+            if t is None and not p.next and not p.closed and p.role == 'aux':
+                p.role = 'exit'; p.open_end = True          # auxiliar que no se incorpora a nada: sumidero
+                continue
+            if t is None or p.next:
+                continue
+            cand = [t] + [n for n in t.next if not n.closed] + [m for n in t.next if not n.closed for m in n.next if not m.closed]
+            best = None
+            for L in cand:
+                if L not in self.piezas:
+                    continue
+                A = np.array(L.pts); d = np.hypot(A[:, 0] - p.p1[0], A[:, 1] - p.p1[1]); i = int(d.argmin())
+                resto = float(np.sum(np.hypot(np.diff(A[i:, 0]), np.diff(A[i:, 1]))))
+                clave = (resto < 10.0, float(d[i]))
+                if best is None or clave < best[0]:
+                    best = (clave, L)
+            if best and best[1] is not t:
+                self.notas.append(f"{p.id}: se incorpora a {best[1].id} en vez de {t.id}")
+                for lr in ('left', 'right'):
+                    if getattr(p, lr) is t:
+                        setattr(p, lr, best[1])
+                p.merge_target = best[1]
+            p.role = 'merge'; p.open_end = False
+
+    def _vecinos_parciales(self):
+        """El vecino (left/right) vale para toda la pieza, pero puede empezar mucho despues: Eje34D_M0 tenia a la
+        derecha el Eje34D_M1, que empieza 217 m mas adelante, y los coches se cambiaban a un carril que aun no existia
+        (iban campo a traves hacia su comienzo). Si el vecino empieza > VECINO_TARDE_M despues, la pieza se parte ahi y
+        el primer trozo queda sin vecino por ese lado; si no llega a estar al lado, se quita."""
+        cambios = 0
+        for p in list(self.piezas):
+            for lado in ('left', 'right'):
+                q = getattr(p, lado)
+                if q is None or p.closed or p not in self.piezas:
+                    continue
+                if q not in self.piezas:
+                    setattr(p, lado, None); continue
+                A = np.array(p.pts); acum = np.r_[0, np.cumsum(np.hypot(np.diff(A[:, 0]), np.diff(A[:, 1])))]
+                d0 = np.hypot(A[:, 0] - q.p0[0], A[:, 1] - q.p0[1]); j = int(d0.argmin())
+                d1 = np.hypot(A[:, 0] - q.p1[0], A[:, 1] - q.p1[1]); k = int(d1.argmin())
+                if j >= k and min(d0[j], d1[k]) > 8.0:
+                    setattr(p, lado, None); cambios += 1          # no esta al lado en ningun momento
+                    self.notas.append(f"vecino {lado} de {p.id}: {q.id} no esta a su lado, se quita")
+                    continue
+                if d0[j] > 6.0 or acum[j] <= VECINO_TARDE_M:
+                    continue                                       # empieza antes o casi a la vez que p
+                if acum[-1] - acum[j] <= 10.0:
+                    setattr(p, lado, None); cambios += 1           # empieza cuando p ya se acaba
+                    self.notas.append(f"vecino {lado} de {p.id}: {q.id} empieza al final, se quita")
+                    continue
+                pa, pb = self.cortar(p, j)
+                setattr(pa, lado, None); cambios += 1
+                for r in self.piezas:                              # quien tenia a p de vecino: el trozo que le toca
+                    for lr in ('left', 'right'):
+                        if getattr(r, lr) is pa:
+                            R = np.array(r.pts); m = R[len(R) // 2]
+                            setattr(r, lr, self._parte_cercana(m, pa, pb))
+                self.notas.append(f"vecino {lado} de {p.id}: {q.id} empieza {acum[j]:.0f} m despues, se parte")
+        return cambios
+
+    def _carriles_que_se_pierden(self):
+        """Final suelto de un carril de marcas con otro del mismo eje y sentido al lado que sigue: el carril se pierde y
+        se incorpora a ese (Eje70D_M5 junto a Eje70D_M1). En la fase C no entran (mas_cercano excluye el mismo eje) y
+        en _pistas solo se mira el vecino mas frecuente, que a veces es el otro lado."""
+        for p in self.piezas:
+            if p.next or p.merge_target or p.closed or not getattr(p, 'marcas', False) or p.eje is None:
+                continue
+            best = None
+            for L in self.piezas:
+                if L is p or L.closed or L.eje is not p.eje or L.carr != p.carr:
+                    continue
+                A = np.array(L.pts); d = np.hypot(A[:, 0] - p.p1[0], A[:, 1] - p.p1[1]); i = int(d.argmin())
+                resto = float(np.sum(np.hypot(np.diff(A[i:, 0]), np.diff(A[i:, 1]))))
+                sig = L      # el vecino puede seguir en su pieza siguiente (Eje70D_M3 junto al final de Eje70D_M2b_2)
+                while resto < 20.0 and sig.next and not sig.next[0].closed:
+                    sig = sig.next[0]; resto += sig.length()
+                if 2.0 <= d[i] <= 4.5 and abs(A[i, 2] - p.p1[2]) < 1.0 and resto >= 20.0 \
+                        and ang(L.heads[i], p.heads[-1]) < math.radians(20):
+                    if best is None or d[i] < best[0]:
+                        best = (float(d[i]), L)
+            if best:
+                p.merge_target = best[1]; p.open_end = False
+                if p.role in ('exit', 'mid', 'approach'):
+                    p.role = 'merge'
+                self.notas.append(f"{p.id}: se pierde incorporandose a {best[1].id} ({best[0]:.1f} m al lado)")
 
     def _lado_incorporaciones(self):
         for p in self.piezas:
@@ -491,23 +589,53 @@ class RedMarcas(Red):
                 h = grp[0].heads[-1 if fin else 0]
                 grp.sort(key=lambda q: (-math.sin(h) * (q.p1 if fin else q.p0)[0] + math.cos(h) * (q.p1 if fin else q.p0)[1]))
             return G
-        def punto_anillo(A, P, adelante):
-            A = np.array(A.pts); n = len(A) - 1
+        def radio_min(pts):
+            Q = np.array(pts)[:, :2]
+            if len(Q) < 3:
+                return 1e9
+            ds = np.hypot(*np.diff(Q, axis=0).T); hh = np.unwrap(np.arctan2(np.diff(Q[:, 1]), np.diff(Q[:, 0])))
+            dh = np.abs(np.diff(hh)) + 1e-9
+            return float(np.min((ds[:-1] + ds[1:]) / 2 / dh))
+        def punto_anillo(Ring, P, adelante, h=None):
+            """Donde se une al anillo una entrada (adelante) o de donde sale una salida. Se prolonga el rumbo del carril
+            (hacia delante en la entrada, hacia atras en la salida) hasta cortar el anillo y desde ahi se avanza (o
+            retrocede) lo justo para que la curva no baje de RADIO_UNION_M. Antes era el punto mas cercano +-1,5 veces
+            la distancia: en Sestao (Eje104, 44 m) la entrada rodeaba la glorieta por fuera del firme y la salida
+            cruzaba la isleta."""
+            A = np.array(Ring.pts); n = len(A) - 1
             d = np.hypot(A[:n, 0] - P[0], A[:n, 1] - P[1]); i = int(d.argmin())
             seg = float(np.mean(np.hypot(np.diff(A[:, 0]), np.diff(A[:, 1]))))
+            if h is not None:
+                u = np.array([math.cos(h), math.sin(h)]) * (1.0 if adelante else -1.0)
+                rel = A[:n, :2] - P[:2]
+                t = rel @ u; perp = np.abs(rel[:, 0] * u[1] - rel[:, 1] * u[0])
+                corte = np.nonzero((t > 0) & (t < 70.0) & (perp < seg))[0]
+                if len(corte):
+                    i = int(corte[np.argmin(t[corte])])
+                    mejor = None
+                    for m in UNION_ANILLO_M:
+                        k = int(math.ceil(m / seg)); q = (i + k) % n if adelante else (i - k) % n
+                        pts = (self.curva(P, h, Ring.pts[q], Ring.heads[q]) if adelante
+                               else self.curva(Ring.pts[q], Ring.heads[q], P, h))[0]
+                        r = radio_min(pts)
+                        if r >= RADIO_UNION_M:
+                            return q
+                        if mejor is None or r > mejor[0]:
+                            mejor = (r, q)
+                    return mejor[1]
             k = int(math.ceil(max(8.0, 1.5 * float(d[i])) / seg))
             return (i + k) % n if adelante else (i - k) % n
         for grp in grupos(cand_e, True):
             for k, p in enumerate(grp):
                 A = anillos[min(k, len(anillos) - 1)]
-                q = punto_anillo(A, p.p1, True)
+                q = punto_anillo(A, p.p1, True, p.heads[-1])
                 pts, hs = self.curva(p.pts[-1], p.heads[-1], A.pts[q], A.heads[q])
                 p.pts += pts[1:]; p.heads += hs[1:]
                 p.role = 'rb_approach'; p.open_end = False; self.link(p, A)
                 (g if k == 0 else gi[min(k, len(gi)) - 1])['entries'].append((p, 600))
         for grp in grupos(cand_s, False):
             v = grp[0]
-            q = punto_anillo(ring, v.p0, False)
+            q = punto_anillo(ring, v.p0, False, v.heads[0])
             pts, hs = self.curva(ring.pts[q], ring.heads[q], v.pts[0], v.heads[0])
             v.pts = pts[:-1] + v.pts; v.heads = hs[:-1] + v.heads
             v.role = 'rb_exit'; v.prev.append(ring); v.source = False
@@ -518,7 +646,7 @@ class RedMarcas(Red):
                 j = int(np.searchsorted(acum, 18.0))
                 if j >= len(w.pts) - 3:
                     # demasiado corto para nacer del primero (Eje104 en Portu: 16 m): sale tambien del anillo exterior
-                    q = punto_anillo(ring, w.p0, False)
+                    q = punto_anillo(ring, w.p0, False, w.heads[0])
                     pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[0], w.heads[0])
                     w.pts = pts[:-1] + w.pts; w.heads = hs[:-1] + w.heads
                     w.role = 'rb_exit'; w.prev.append(ring); w.source = False
@@ -528,7 +656,7 @@ class RedMarcas(Red):
                 self._desdobles([(w, v)])
                 if not w.prev:
                     # el desdoble no tiene sitio (Eje71 en Artaza): sale tambien del anillo exterior
-                    q = punto_anillo(ring, w.p0, False)
+                    q = punto_anillo(ring, w.p0, False, w.heads[0])
                     pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[0], w.heads[0])
                     w.pts = pts[:-1] + w.pts; w.heads = hs[:-1] + w.heads
                     w.role = 'rb_exit'; w.prev.append(ring); w.source = False

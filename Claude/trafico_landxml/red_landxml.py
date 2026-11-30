@@ -86,6 +86,7 @@ def recolocar_secciones(S, al, nuevo, Pn):
 HUECO_SIN_BORDE_M = 25.0
 PENDIENTE_LATERAL_MAX = 0.1   # m de desplazamiento lateral del carril por m de avance
 HUECO_MISMO_EJE_M = 60.0      # final -> comienzo del mismo eje y sentido: se empalman hasta esta distancia
+HUECO_RELEVO_EJE_M = 25.0     # final -> comienzo de OTRO eje alineado (las marcas pasan de un eje al siguiente)
 
 def cadena_principal(pts):
     """Puntos de la seccion desde el eje hacia cada lado mientras el offset no retrocede (quita pliegues de talud)."""
@@ -407,7 +408,48 @@ class Red:
         for q in self.piezas:      # incorporaciones que apuntaban a L: a la parte que las tiene al lado
             if q.merge_target is L:
                 q.merge_target = self._parte_cercana(q.p1, L, Lb)
+        # cruces y glorietas a los que L entraba por su final: ahora entra Lb (L se queda con el principio)
+        for c in self.cruces:
+            c['entries'] = [(Lb if q is L else q, r) for q, r in c['entries']]
+        for g in self.glorietas:
+            g['entries'] = [(Lb if q is L else q, sl) for q, sl in g['entries']]
         return L, Lb
+
+    def _validar_referencias(self):
+        """Cada entrada de cruce/glorieta debe acabar en su salida/anillo. Si no (pieza partida o quitada despues de
+        crearlos), se busca hacia delante la pieza que si llega; si no hay, la entrada se quita y se anota."""
+        def llega(q, destinos, prof=4):
+            if any(d in q.next for d in destinos):
+                return q
+            if prof == 0 or len(q.next) == 0:
+                return None
+            for r in q.next:
+                if r.closed or r.role == 'ring':
+                    continue
+                x = llega(r, destinos, prof - 1)
+                if x is not None:
+                    return x
+            return None
+        for c in self.cruces:
+            nuevas = []
+            for q, r in c['entries']:
+                x = llega(q, c['exits']) if q in self.piezas else None
+                if x is not q:
+                    self.notas.append(f"cruce {c['id']}: entrada {q.id} -> {x.id if x else 'QUITADA'}")
+                if x is not None and all(x is not y for y, _ in nuevas):
+                    nuevas.append((x, r))
+            c['entries'] = nuevas
+        for g in self.glorietas:
+            nuevas = []
+            for q, sl in g['entries']:
+                x = llega(q, [g['ring']]) if q in self.piezas else None
+                if x is not q:
+                    self.notas.append(f"glorieta {g['id']}: entrada {q.id} -> {x.id if x else 'QUITADA'}")
+                if x is not None and all(x is not y for y, _ in nuevas):
+                    nuevas.append((x, sl))
+            g['entries'] = nuevas
+        self.cruces = [c for c in self.cruces if len(c['entries']) >= 2 or
+                       self.notas.append(f"cruce {c['id']}: menos de 2 entradas, fuera")]
 
     def _parte_cercana(self, P, La, Lb):
         da = np.min(np.hypot(*(np.array(La.pts)[:, :2] - P[:2]).T)); db = np.min(np.hypot(*(np.array(Lb.pts)[:, :2] - P[:2]).T))
@@ -525,6 +567,32 @@ class Red:
                 a = best[1]
                 c = self.enlace(a.pts[-1], a.heads[-1], p.pts[0], p.heads[0], f"E_{a.id}_{p.id}", min(a.speed, p.speed))
                 self.link(a, c); self.link(c, p)
+        # B3) relevo de eje: las marcas de un eje acaban y un poco mas alla, en la misma direccion, empiezan las de otro
+        # (Eje111 -> Eje118 antes de Sestao: 21 m de hueco, 1,2 m de lado, 10 grados). Sin esto el Eje111 entraba en la
+        # glorieta con una curva propia de 70 m por fuera del firme. Solo finales y comienzos que siguen sueltos, y solo
+        # si la pareja es mutua (cada uno es el mas cercano del otro).
+        # (tambien los que se iban a perder: Eje70D_M3, carril de deceleracion, sigue 18 m despues como Eje72D_M0)
+        fins = [a for a in self.piezas if not a.next and not a.closed and a.kind == 'carril']
+        inis = [b for b in self.piezas if not b.prev and not b.closed and b not in new and b.kind == 'carril']
+        mejor_a, mejor_b = {}, {}
+        for a in fins:
+            h = a.heads[-1]
+            for b in inis:
+                if b is a or (a.eje is not None and a.eje is b.eje):
+                    continue
+                v = b.p0 - a.p1; d = math.hypot(v[0], v[1])
+                lon = v[0] * math.cos(h) + v[1] * math.sin(h); lat = -v[0] * math.sin(h) + v[1] * math.cos(h)
+                if d <= HUECO_RELEVO_EJE_M and lon > 0 and abs(lat) <= 2.5 and abs(v[2]) <= max(1.0, 0.08 * d) \
+                        and ang(h, b.heads[0]) <= math.radians(20):
+                    if a not in mejor_a or d < mejor_a[a][0]:
+                        mejor_a[a] = (d, b)
+                    if b not in mejor_b or d < mejor_b[b][0]:
+                        mejor_b[b] = (d, a)
+        for a, (d, b) in mejor_a.items():
+            if mejor_b[b][1] is a:
+                c = self.enlace(a.pts[-1], a.heads[-1], b.pts[0], b.heads[0], f"E_{a.id}_{b.id}", min(a.speed, b.speed))
+                self.link(a, c); self.link(c, b)
+                self.notas.append(f"relevo de eje: {a.id} -> {b.id} ({d:.0f} m)")
         # F) (antes que C/D: lo que acaba junto a un anillo entra en el) glorietas
         for ring in [p for p in self.piezas if p.closed]:
             self._glorieta(ring)
@@ -603,6 +671,7 @@ class Red:
                 p.source = True
                 if p.role == 'mid':
                     p.role = 'approach'
+        self._validar_referencias()
 
     def quitar(self, p):
         for q in list(p.next):
