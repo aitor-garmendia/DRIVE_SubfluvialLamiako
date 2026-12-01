@@ -33,6 +33,8 @@ MARCA_ANCHO_TOL_CM = 35.0   # cada carril tiene su ancho (mediana de lo medido);
                             # de un carril que nace o muere (Eje70D_M2: 4,3 m con el auxiliar abriendose, centro 1,3 m
                             # a la derecha) o una linea de otro carril
 MARCA_ANCHO_MIN_EST = 8     # estaciones medidas para fijar el ancho del carril
+MARCA_BAJO_FIRME_CM = 6.0   # marcas mas hundidas en el firme no se ven
+MARCA_SOBRE_FIRME_CM = 20.0  # ni las que flotan (otra capa u otro nivel)
 MARCA_LON_CM = 80.0         # lineas que cuentan: a menos de esto hacia delante/atras de la estacion
 MARCA_DESC_MAX_CM = 200.0
 MARCA_SUAVIZADO_EST = 9     # mediana del descentrado (estaciones de 2 m)
@@ -148,6 +150,46 @@ def _descentrados(p, P, acum, ss, anchos=None):
             if anchos is not None:
                 anchos[k] = di + dd
     return out
+
+
+def filtrar_ocultas(doc, m):
+    """Quita de las marcas las que quedan tapadas por el firme del mapa (mas de MARCA_BAJO_FIRME_CM por debajo del
+    suelo muestreado en ese punto) o flotando (mas de MARCA_SOBRE_FIRME_CM por encima): el mapa tiene varias capas de
+    marcas y bajo el Eje73D_M0 hay una continua 20 cm por debajo del asfalto que no se ve. Las que no tienen suelo
+    muestreado cerca se quedan. doc: red SIN ajustar (la de las muestras). Devuelve cuantas quita."""
+    global _MARCAS
+    M, kd = _marcas()
+    if M is None or m is None:
+        return 0
+    paso, lat_max = m['paso_lat'], m['lat_max']
+    mejor = np.full(len(M), np.inf); dif = np.full(len(M), np.nan)
+    for p in doc['piezas']:
+        mp = m['piezas'].get(p['id'])
+        if mp is None or p.get('role') == 'ring' or len(p['pts']) < 2:
+            continue
+        P = np.array(p['pts'], float); ac = np.r_[0, np.cumsum(np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1])))]
+        if abs(ac[-1] - mp['largo']) > 200.0:
+            continue
+        for s_, fila in mp['est']:
+            i = min(max(1, int(np.searchsorted(ac, s_))), len(P) - 1)
+            x, y, z = (float(np.interp(s_, ac, P[:, c])) for c in range(3))
+            dx, dy = P[i, 0] - P[i - 1, 0], P[i, 1] - P[i - 1, 1]; n = math.hypot(dx, dy) or 1.0; dx, dy = dx / n, dy / n
+            idx = np.array(kd.query_ball_point((x, y), lat_max), int)
+            if not len(idx):
+                continue
+            Q = M[idx]
+            lon = (Q[:, 0] - x) * dx + (Q[:, 1] - y) * dy; lat = -(Q[:, 0] - x) * dy + (Q[:, 1] - y) * dx
+            kk = np.round((lat + lat_max) / paso).astype(int)
+            for j, k_, lo, q in zip(idx, kk, np.abs(lon), Q):
+                if lo > 100.0 or lo >= mejor[j] or abs(q[2] - z) > 250.0 or not 0 <= k_ < len(fila) or fila[k_] is None:
+                    continue
+                mejor[j] = lo; dif[j] = q[2] - (z + fila[k_])
+    oculta = (dif < -MARCA_BAJO_FIRME_CM) | (dif > MARCA_SOBRE_FIRME_CM)
+    if oculta.any():
+        from scipy.spatial import cKDTree
+        _MARCAS = (M[~oculta], cKDTree(M[~oculta][:, :2]))
+        _MARCAS_TIPO[0] = _MARCAS_TIPO[0][~oculta]
+    return int(oculta.sum())
 
 
 def cargar(path=MUESTRAS):
@@ -398,9 +440,10 @@ def ajustar(doc, muestras=None, notas=None):
         return {'ajustadas': 0, 'motivo': 'sin muestras'}
     paso, lat_max = m['paso_lat'], m['lat_max']
     _MUESTRAS_PASO = (paso, lat_max)
+    ocultas = filtrar_ocultas(doc, m)
     por_id = {p['id']: p for p in doc['piezas']}
     res = {'ajustadas': 0, 'desplazadas': 0, 'recotadas': 0, 'max_despl_cm': 0.0, 'max_cota_cm': 0.0, 'sin_suelo': 0,
-           'con_marcas': 0, 'nudos_movidos': 0, 'max_nudo_cm': 0.0, 'suaves_centradas': 0, 'detalle': []}
+           'marcas_ocultas': ocultas, 'con_marcas': 0, 'nudos_movidos': 0, 'max_nudo_cm': 0.0, 'suaves_centradas': 0, 'detalle': []}
 
     # 0) por pieza: estaciones y centro de las lineas pintadas (carriles largos: las del muestreo del firme, cada 2 m;
     #    enlaces y piezas cortas: cada metro)
