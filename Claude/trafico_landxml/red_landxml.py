@@ -87,6 +87,7 @@ HUECO_SIN_BORDE_M = 25.0
 PENDIENTE_LATERAL_MAX = 0.1   # m de desplazamiento lateral del carril por m de avance
 HUECO_MISMO_EJE_M = 60.0      # final -> comienzo del mismo eje y sentido: se empalman hasta esta distancia
 HUECO_RELEVO_EJE_M = 25.0     # final -> comienzo de OTRO eje alineado (las marcas pasan de un eje al siguiente)
+GIRO_CORTO_M = 15.0           # final -> comienzo de otro eje girando 20-110 grados: carril de giro (Eje96 -> Eje133)
 
 def cadena_principal(pts):
     """Puntos de la seccion desde el eje hacia cada lado mientras el offset no retrocede (quita pliegues de talud)."""
@@ -593,6 +594,30 @@ class Red:
                 c = self.enlace(a.pts[-1], a.heads[-1], b.pts[0], b.heads[0], f"E_{a.id}_{b.id}", min(a.speed, b.speed))
                 self.link(a, c); self.link(c, b)
                 self.notas.append(f"relevo de eje: {a.id} -> {b.id} ({d:.0f} m)")
+        # B4) giro corto: un final y un comienzo sueltos de ejes distintos, muy cerca y girando 20-110 grados, son un
+        # carril de giro (Eje96, directo de Artaza, gira a la derecha al Eje133 hacia el norte). Antes de F: si no, el
+        # comienzo se tomaba por una salida de la glorieta. Solo parejas mutuas.
+        fins = [a for a in self.piezas if not a.next and not a.closed and a.kind == 'carril']
+        inis = [b for b in self.piezas if not b.prev and not b.closed and b not in new and b.kind == 'carril']
+        mejor_a, mejor_b = {}, {}
+        for a in fins:
+            h = a.heads[-1]
+            for b in inis:
+                if b is a or (a.eje is not None and a.eje is b.eje):
+                    continue
+                v = b.p0 - a.p1; d = math.hypot(v[0], v[1])
+                lon = v[0] * math.cos(h) + v[1] * math.sin(h)
+                if d <= GIRO_CORTO_M and lon > 0 and abs(v[2]) <= max(1.0, 0.08 * d) \
+                        and math.radians(20) <= ang(h, b.heads[0]) <= math.radians(110):
+                    if a not in mejor_a or d < mejor_a[a][0]:
+                        mejor_a[a] = (d, b)
+                    if b not in mejor_b or d < mejor_b[b][0]:
+                        mejor_b[b] = (d, a)
+        for a, (d, b) in mejor_a.items():
+            if mejor_b[b][1] is a:
+                c = self.enlace(a.pts[-1], a.heads[-1], b.pts[0], b.heads[0], f"E_{a.id}_{b.id}", min(a.speed, b.speed))
+                self.link(a, c); self.link(c, b)
+                self.notas.append(f"giro corto: {a.id} -> {b.id} ({d:.0f} m)")
         # F) (antes que C/D: lo que acaba junto a un anillo entra en el) glorietas
         for ring in [p for p in self.piezas if p.closed]:
             self._glorieta(ring)

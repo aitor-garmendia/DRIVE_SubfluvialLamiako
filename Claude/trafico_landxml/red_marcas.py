@@ -5,8 +5,10 @@ circulacion. La posicion de cada carril es el punto medio entre dos lineas longi
 cota la de las propias marcas.
 - Carril = hueco de 2,4 a 7 m entre dos lineas consecutivas, fuera de cebreados y de la mediana.
 - Cambio de carril permitido solo si la linea que los separa es discontinua (D_M) la mayor parte del tramo.
-- Glorietas: circulos ajustados a sus lineas; un carril de anillo por hueco (Artaza 3, Portu y Sestao 2). Las entradas
-  de varios carriles van: derecho al anillo exterior, el resto a los interiores. Linea de ceda (T_M.4.2) = stopline.
+- Glorietas: circulos ajustados a sus lineas; un carril de anillo por hueco. Se organizan por RAMALES (carriles que
+  llegan juntos al anillo): cada ramal entra y sale dentro de su tramo de anillo. Las entradas de varios carriles van:
+  derecho al anillo exterior, el resto a los interiores; carriles del anillo sin entradas se quitan. Linea de ceda
+  (T_M.4.2) = stopline. Planos de comprobacion: glorietas_plano.py.
 - Ejes sin marcas (los tubos): carriles de las secciones del LandXML, como antes.
 """
 import math, re, json, collections, sys, os
@@ -22,8 +24,12 @@ NPZ = [os.path.join(AQUI, 'marcas_artaza.npz'), os.path.join(AQUI, 'marcas_ballo
 EXCLUIR_EJES = {109}           # bidegorri
 GAP_MIN, GAP_MAX = 2.4, 7.0
 MEDIANA_MAX_M = 8.0
-UNION_ANILLO_M = (6.0, 9.0, 12.0, 16.0, 20.0, 25.0, 30.0)   # avances a probar desde donde el rumbo corta el anillo
-RADIO_UNION_M = 12.0          # radio minimo de la curva de entrada/salida de glorieta
+AVANCE_ANILLO_M = (3.0, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0, 21.0, 25.0, 30.0)   # desde donde el rumbo corta el anillo
+RADIO_UNION_M = 12.0          # radio buscado en la curva de entrada/salida de glorieta (como mucho)...
+RADIO_UNION_REL = 0.3         # ...o 0,3 veces el radio del anillo en las pequenas...
+RADIO_UNION_MIN_M = 6.0       # ...pero no menos de esto
+RETRO_CARRIL_M = (0.0, 4.0, 8.0, 12.0)   # la curva de union puede empezar (o acabar) esto antes en el carril
+RAMAL_ANG_DEG = 20.0          # carriles del mismo tipo que llegan al anillo a menos de esto: el mismo ramal
 VECINO_TARDE_M = 15.0         # vecino que empieza mas tarde que esto: hasta ahi no hay cambio de carril hacia el
 
 
@@ -425,8 +431,10 @@ class RedMarcas(Red):
         for q in interiores:
             q.closed = False; q._oculto = True; self.piezas.remove(q)
         super().enlazar()
+        vivos = {q for v in self.anillos_extra.values() for q in v}     # _glorieta quita los que no usa nadie
         for q in interiores:
-            q.closed = True; self.piezas.append(q)
+            if q in vivos:
+                q.closed = True; self.piezas.append(q)
         self._desdobles(nuevos)
         self._carriles_que_se_pierden()
         self._lado_incorporaciones()
@@ -555,13 +563,27 @@ class RedMarcas(Red):
                 p.role = 'merge'
 
     def _glorieta(self, ring):
-        """Glorieta de 1 a 3 carriles: entradas al carril que les toca, salidas desde el exterior."""
+        """Glorieta de 1 a 3 carriles, por RAMALES. Cada carril que acaba (entrada) o empieza (salida) junto al anillo
+        se situa por el punto donde su rumbo corta el anillo; los consecutivos del mismo tipo a menos de RAMAL_ANG_DEG
+        forman un haz (los carriles de un ramal). Cada haz tiene su tramo de anillo: una entrada puede avanzar como mucho
+        hasta la mitad del hueco con el haz siguiente y una salida retroceder hasta la mitad del hueco con el anterior,
+        asi nunca se pasan al ramal de al lado (antes cada carril iba por libre y en Sestao todo quedaba girado ~60 grados:
+        entradas pasada la salida siguiente). Entradas: carril derecho al anillo exterior, los siguientes a los interiores.
+        Salidas: desde el exterior; las de varios carriles nacen de la primera. Anillos interiores sin entradas: fuera."""
         anillos = [ring] + self.anillos_extra.get(ring.id, [])
         R0 = np.array(ring.pts); C = R0[:, :2].mean(0)
-        g = {'id': 'G_' + ring.eje.name, 'ring': ring, 'entries': [], 'exits': [], 'radius_m': getattr(ring, 'radio', 0.0)}
-        gi = [{'id': f"{g['id']}_i{k}", 'ring': a, 'entries': [], 'exits': [], 'radius_m': a.radio, 'outer': g['id'],
-               'yield_to': [g['id']] + [f"{g['id']}_i{j}" for j in range(1, k)]} for k, a in enumerate(anillos[1:], start=1)]
         rmax = float(np.max(np.hypot(R0[:, 0] - C[0], R0[:, 1] - C[1])))
+        g = {'id': 'G_' + ring.eje.name, 'ring': ring, 'entries': [], 'exits': [], 'radius_m': getattr(ring, 'radio', 0.0),
+             'ramales': []}
+        radio_obj = min(RADIO_UNION_M, max(RADIO_UNION_MIN_M, RADIO_UNION_REL * rmax))
+        DOS_PI = 2 * math.pi
+
+        def theta(P):
+            return math.atan2(P[1] - C[1], P[0] - C[0]) % DOS_PI
+
+        def ccw(a, b):          # cuanto hay que girar en el sentido del anillo para ir de a a b
+            return (b - a) % DOS_PI
+
         def cerca(P, h, entrando):
             r = math.hypot(P[0] - C[0], P[1] - C[1])
             if r - rmax > 60.0 or r < rmax - 6.0:
@@ -571,24 +593,19 @@ class RedMarcas(Red):
                 return False
             hacia = math.atan2(C[1] - P[1], C[0] - P[0]) if entrando else math.atan2(P[1] - C[1], P[0] - C[0])
             return ang(h, hacia) < math.radians(80)
-        cand_e = [p for p in self.piezas if not p.closed and p.kind == 'carril' and not p.next and not p.merge_target
-                  and 'carril directo' not in p.eje.desc.lower() and cerca(p.p1, p.heads[-1], True)]
-        cand_s = [p for p in self.piezas if not p.closed and p.kind == 'carril' and not p.prev
-                  and 'carril directo' not in p.eje.desc.lower() and cerca(p.p0, p.heads[0], False)]
-        def grupos(L, fin):
-            G = []
-            for p in L:
-                P = p.p1 if fin else p.p0
-                for grp in G:
-                    q = grp[0]; Q = q.p1 if fin else q.p0
-                    if q.eje is p.eje and q.carr == p.carr and math.hypot(P[0] - Q[0], P[1] - Q[1]) < 14.0:
-                        grp.append(p); break
-                else:
-                    G.append([p])
-            for grp in G:      # de derecha a izquierda segun el sentido de marcha
-                h = grp[0].heads[-1 if fin else 0]
-                grp.sort(key=lambda q: (-math.sin(h) * (q.p1 if fin else q.p0)[0] + math.cos(h) * (q.p1 if fin else q.p0)[1]))
-            return G
+
+        def corte(Ring, P, h, adelante):
+            """Indice del anillo donde lo corta el rumbo del carril (hacia delante si entra, hacia atras si sale); si no
+            lo corta en 70 m, el punto mas cercano."""
+            A = np.array(Ring.pts); n = len(A) - 1
+            seg = float(np.mean(np.hypot(np.diff(A[:, 0]), np.diff(A[:, 1]))))
+            u = np.array([math.cos(h), math.sin(h)]) * (1.0 if adelante else -1.0)
+            rel = A[:n, :2] - np.array(P[:2]); t = rel @ u; perp = np.abs(rel[:, 0] * u[1] - rel[:, 1] * u[0])
+            c = np.nonzero((t > 0) & (t < 70.0) & (perp < seg))[0]
+            if len(c):
+                return int(c[np.argmin(t[c])])
+            return None
+
         def radio_min(pts):
             Q = np.array(pts)[:, :2]
             if len(Q) < 3:
@@ -596,71 +613,167 @@ class RedMarcas(Red):
             ds = np.hypot(*np.diff(Q, axis=0).T); hh = np.unwrap(np.arctan2(np.diff(Q[:, 1]), np.diff(Q[:, 0])))
             dh = np.abs(np.diff(hh)) + 1e-9
             return float(np.min((ds[:-1] + ds[1:]) / 2 / dh))
-        def punto_anillo(Ring, P, adelante, h=None):
-            """Donde se une al anillo una entrada (adelante) o de donde sale una salida. Se prolonga el rumbo del carril
-            (hacia delante en la entrada, hacia atras en la salida) hasta cortar el anillo y desde ahi se avanza (o
-            retrocede) lo justo para que la curva no baje de RADIO_UNION_M. Antes era el punto mas cercano +-1,5 veces
-            la distancia: en Sestao (Eje104, 44 m) la entrada rodeaba la glorieta por fuera del firme y la salida
-            cruzaba la isleta."""
+
+        def union(Ring, L, adelante, limite):
+            """Curva de union del carril L con el anillo: punto del anillo q (desde el corte, avanzando si entra o
+            retrocediendo si sale, sin pasar del angulo limite del haz) e indice j del carril donde empieza (entrada) o
+            acaba (salida) la curva: puede empezar unos metros antes del final del carril (RETRO_CARRIL_M) para no
+            tener que dar media vuelta por fuera del anillo. Se elige lo mas corto (avance + retroceso) con radio >=
+            radio_obj; si nada llega, el de mayor radio."""
             A = np.array(Ring.pts); n = len(A) - 1
-            d = np.hypot(A[:n, 0] - P[0], A[:n, 1] - P[1]); i = int(d.argmin())
             seg = float(np.mean(np.hypot(np.diff(A[:, 0]), np.diff(A[:, 1]))))
-            if h is not None:
-                u = np.array([math.cos(h), math.sin(h)]) * (1.0 if adelante else -1.0)
-                rel = A[:n, :2] - P[:2]
-                t = rel @ u; perp = np.abs(rel[:, 0] * u[1] - rel[:, 1] * u[0])
-                corte = np.nonzero((t > 0) & (t < 70.0) & (perp < seg))[0]
-                if len(corte):
-                    i = int(corte[np.argmin(t[corte])])
-                    mejor = None
-                    for m in UNION_ANILLO_M:
-                        k = int(math.ceil(m / seg)); q = (i + k) % n if adelante else (i - k) % n
-                        pts = (self.curva(P, h, Ring.pts[q], Ring.heads[q]) if adelante
-                               else self.curva(Ring.pts[q], Ring.heads[q], P, h))[0]
-                        r = radio_min(pts)
-                        if r >= RADIO_UNION_M:
-                            return q
-                        if mejor is None or r > mejor[0]:
-                            mejor = (r, q)
-                    return mejor[1]
-            k = int(math.ceil(max(8.0, 1.5 * float(d[i])) / seg))
-            return (i + k) % n if adelante else (i - k) % n
-        for grp in grupos(cand_e, True):
+            P, h = (L.p1, L.heads[-1]) if adelante else (L.p0, L.heads[0])
+            i = corte(Ring, P, h, adelante)
+            if i is None:      # contra un anillo interior puede no cortar: el punto mas cercano
+                i = int(np.hypot(A[:n, 0] - P[0], A[:n, 1] - P[1]).argmin())
+            ti = theta(A[i]); tope = ccw(ti, limite) if adelante else ccw(limite, ti)
+            if tope > math.pi:
+                tope = 0.0                    # el corte ya esta pasado el limite: lo minimo
+            W = np.array(L.pts); acum = np.r_[0, np.cumsum(np.hypot(np.diff(W[:, 0]), np.diff(W[:, 1])))]
+            largo = float(acum[-1])
+            cands = []
+            for m in AVANCE_ANILLO_M:
+                k = max(1, int(math.ceil(m / seg))); q = (i + k) % n if adelante else (i - k) % n
+                giro = ccw(ti, theta(A[q])) if adelante else ccw(theta(A[q]), ti)
+                if cands and giro > tope:
+                    break
+                for rr in RETRO_CARRIL_M:
+                    if rr > 0 and rr > 0.4 * largo:
+                        break
+                    j = (int(np.searchsorted(acum, largo - rr, side='right')) - 1) if adelante else int(np.searchsorted(acum, rr))
+                    j = min(max(j, 0), len(W) - 1)
+                    cands.append((m + rr, q, j))
+            mejor = None
+            for coste, q, j in sorted(cands, key=lambda c: c[0]):
+                pts = (self.curva(L.pts[j], L.heads[j], Ring.pts[q], Ring.heads[q]) if adelante
+                       else self.curva(Ring.pts[q], Ring.heads[q], L.pts[j], L.heads[j]))[0]
+                r = radio_min(pts)
+                if r >= radio_obj:
+                    return q, r, j
+                if mejor is None or r > mejor[0]:
+                    mejor = (r, q, j)
+            return mejor[1], mejor[0], mejor[2]
+
+        def lateral(h, P):
+            return -math.sin(h) * P[0] + math.cos(h) * P[1]      # > 0 a la izquierda del rumbo h
+
+        # 1) lados sueltos junto al anillo cuyo rumbo corta el anillo exterior (si no lo corta no es un ramal de la
+        #    glorieta: el Eje133 en Artaza es la continuacion del carril directo Eje96, no una salida)
+        lados = []
+        for p in self.piezas:
+            if p.closed or p.kind != 'carril' or 'carril directo' in p.eje.desc.lower():
+                continue
+            if not p.next and not p.merge_target and cerca(p.p1, p.heads[-1], True):
+                i = corte(ring, p.p1, p.heads[-1], True)
+                if i is None:
+                    self.notas.append(f"{g['id']}: {p.id} acaba cerca pero no apunta al anillo, no es entrada")
+                else:
+                    lados.append(('E', theta(R0[i]), p))
+            if not p.prev and cerca(p.p0, p.heads[0], False):
+                i = corte(ring, p.p0, p.heads[0], False)
+                if i is None:
+                    self.notas.append(f"{g['id']}: {p.id} empieza cerca pero no viene del anillo, no es salida")
+                else:
+                    lados.append(('S', theta(R0[i]), p))
+        # 2) haces: consecutivos del mismo tipo a menos de RAMAL_ANG_DEG (se empieza en el mayor hueco: no se parte uno)
+        crudos = []
+        for t in ('E', 'S'):
+            L = sorted([x for x in lados if x[0] == t], key=lambda x: x[1])
+            if not L:
+                continue
+            huecos = [ccw(L[j - 1][1], L[j][1]) for j in range(len(L))]
+            j0 = int(np.argmax(huecos)) if len(L) > 1 else 0
+            L = L[j0:] + L[:j0]
+            grp = [L[0]]
+            for x in L[1:]:
+                if ccw(grp[-1][1], x[1]) < math.radians(RAMAL_ANG_DEG):
+                    grp.append(x)
+                else:
+                    crudos.append((t, grp)); grp = [x]
+            crudos.append((t, grp))
+        haces = [{'t': t, 'ini': grp[0][1], 'fin': grp[-1][1], 'lanes': [x[2] for x in grp]} for t, grp in crudos]
+        haces.sort(key=lambda hz: hz['ini'])
+        nh = len(haces)
+        for j, hz in enumerate(haces):
+            sig = haces[(j + 1) % nh]; ant = haces[j - 1]
+            propio = ccw(hz['ini'], hz['fin'])
+            hueco_sig = ccw(hz['fin'], sig['ini']) if nh > 1 else DOS_PI - propio
+            hueco_ant = ccw(ant['fin'], hz['ini']) if nh > 1 else DOS_PI - propio
+            hz['lim_e'] = (hz['fin'] + 0.5 * hueco_sig) % DOS_PI      # hasta donde puede avanzar una entrada
+            hz['lim_s'] = (hz['ini'] - 0.5 * hueco_ant) % DOS_PI      # hasta donde puede retroceder una salida
+            if nh > 1 and ccw(ant['ini'], hz['ini']) <= ccw(ant['ini'], ant['fin']):
+                self.notas.append(f"{g['id']}: haces solapados {ant['lanes'][0].id} / {hz['lanes'][0].id}")
+        # 3) entradas: de derecha a izquierda, al carril del anillo que les toca
+        uniones = []
+        usados = {0}
+        for nr, hz in enumerate(haces):
+            if hz['t'] != 'E':
+                continue
+            h0 = hz['lanes'][0].heads[-1]
+            grp = sorted(hz['lanes'], key=lambda q: lateral(h0, q.p1))
             for k, p in enumerate(grp):
-                A = anillos[min(k, len(anillos) - 1)]
-                q = punto_anillo(A, p.p1, True, p.heads[-1])
-                pts, hs = self.curva(p.pts[-1], p.heads[-1], A.pts[q], A.heads[q])
-                p.pts += pts[1:]; p.heads += hs[1:]
+                kk = min(k, len(anillos) - 1); A = anillos[kk]; usados.add(kk)
+                q, r, j = union(A, p, True, hz['lim_e'])
+                pts, hs = self.curva(p.pts[j], p.heads[j], A.pts[q], A.heads[q])
+                p.pts = p.pts[:j] + pts; p.heads = p.heads[:j] + hs
                 p.role = 'rb_approach'; p.open_end = False; self.link(p, A)
-                (g if k == 0 else gi[min(k, len(gi)) - 1])['entries'].append((p, 600))
-        for grp in grupos(cand_s, False):
-            v = grp[0]
-            q = punto_anillo(ring, v.p0, False, v.heads[0])
-            pts, hs = self.curva(ring.pts[q], ring.heads[q], v.pts[0], v.heads[0])
-            v.pts = pts[:-1] + v.pts; v.heads = hs[:-1] + v.heads
-            v.role = 'rb_exit'; v.prev.append(ring); v.source = False
-            g['exits'].append(v)
+                p._anillo_k = kk
+                uniones.append(('E', theta(A.pts[q]), p.id, nr))
+                if r < radio_obj:
+                    self.notas.append(f"{g['id']}: entrada {p.id} con radio {r:.1f} m (< {radio_obj:.1f})")
+            hz['lanes'] = grp
+            g['ramales'].append({'tipo': 'entrada', 'angulo_deg': round(math.degrees(hz['ini']), 1),
+                                 'carriles': [p.id for p in grp]})
+        # 4) salidas desde el exterior; las de varios carriles nacen de la primera si hay sitio
+        for nr, hz in enumerate(haces):
+            if hz['t'] != 'S':
+                continue
+            h0 = hz['lanes'][0].heads[0]
+            grp = sorted(hz['lanes'], key=lambda q: lateral(h0, q.p0))
+
+            def del_anillo(w):
+                q, r, j = union(ring, w, False, hz['lim_s'])
+                pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[j], w.heads[j])
+                w.pts = pts + w.pts[j + 1:]; w.heads = hs + w.heads[j + 1:]
+                w.role = 'rb_exit'; w.prev.append(ring); w.source = False
+                g['exits'].append(w)
+                uniones.append(('S', theta(ring.pts[q]), w.id, nr))
+                if r < radio_obj:
+                    self.notas.append(f"{g['id']}: salida {w.id} con radio {r:.1f} m (< {radio_obj:.1f})")
+            v = grp[0]; del_anillo(v)
             for w in grp[1:]:
-                # carril de salida adicional: nace del primero pasados unos metros (no del anillo)
                 W = np.array(w.pts); acum = np.r_[0, np.cumsum(np.hypot(np.diff(W[:, 0]), np.diff(W[:, 1])))]
                 j = int(np.searchsorted(acum, 18.0))
                 if j >= len(w.pts) - 3:
-                    # demasiado corto para nacer del primero (Eje104 en Portu: 16 m): sale tambien del anillo exterior
-                    q = punto_anillo(ring, w.p0, False, w.heads[0])
-                    pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[0], w.heads[0])
-                    w.pts = pts[:-1] + w.pts; w.heads = hs[:-1] + w.heads
-                    w.role = 'rb_exit'; w.prev.append(ring); w.source = False
-                    g['exits'].append(w)
-                    continue
+                    del_anillo(w); continue          # demasiado corto para nacer del primero (Eje104 en Portu: 16 m)
                 w.pts = w.pts[j:]; w.heads = w.heads[j:]
                 self._desdobles([(w, v)])
                 if not w.prev:
-                    # el desdoble no tiene sitio (Eje71 en Artaza): sale tambien del anillo exterior
-                    q = punto_anillo(ring, w.p0, False, w.heads[0])
-                    pts, hs = self.curva(ring.pts[q], ring.heads[q], w.pts[0], w.heads[0])
-                    w.pts = pts[:-1] + w.pts; w.heads = hs[:-1] + w.heads
-                    w.role = 'rb_exit'; w.prev.append(ring); w.source = False
-                    g['exits'].append(w)
+                    del_anillo(w)                    # el desdoble no tiene sitio (Eje71 en Artaza)
+            g['ramales'].append({'tipo': 'salida', 'angulo_deg': round(math.degrees(hz['ini']), 1),
+                                 'carriles': [p.id for p in grp]})
+        # 5) comprobacion: al dar la vuelta, las uniones de cada ramal van seguidas (ningun ramal se mete en otro)
+        uniones.sort(key=lambda u: u[1])
+        seq = [u[3] for u in uniones]
+        cambios = sum(1 for a, b in zip(seq, seq[1:] + seq[:1]) if a != b)
+        g['orden_ok'] = len(set(seq)) <= 1 or cambios == len(set(seq))
+        if not g['orden_ok']:
+            self.notas.append(f"{g['id']}: ORDEN DE RAMALES INCOHERENTE " +
+                              ' '.join(f"{u[0]}:{u[2]}@{math.degrees(u[1]):.0f}" for u in uniones))
+        # 6) anillos interiores: solo los que reciben alguna entrada (el resto no lo usaria nadie: Portu)
+        vivos = [a for k, a in enumerate(anillos) if k in usados]
+        for k in range(len(anillos)):
+            if k not in usados:
+                self.notas.append(f"{g['id']}: carril {k} del anillo sin entradas, se quita")
+        self.anillos_extra[ring.id] = vivos[1:]
+        gi = [{'id': f"{g['id']}_i{k}", 'ring': a, 'entries': [], 'exits': [], 'radius_m': a.radio, 'outer': g['id'],
+               'yield_to': [g['id']] + [f"{g['id']}_i{j}" for j in range(1, k)]} for k, a in enumerate(vivos[1:], start=1)]
+        for hz in haces:
+            if hz['t'] != 'E':
+                continue
+            for p in hz['lanes']:
+                kk = vivos.index(anillos[p._anillo_k])
+                (g if kk == 0 else gi[kk - 1])['entries'].append((p, 600))
         self.glorietas.append(g)
         self.glorietas += gi
 
@@ -748,6 +861,8 @@ def a_ue(red):
     for g in red.glorietas:
         if 'outer' in g:
             G[g['id']]['outer'] = g['outer']; G[g['id']]['yield_to'] = g['yield_to']
+        if 'ramales' in g:
+            G[g['id']]['ramales'] = g['ramales']
     for g in doc['glorietas']:
         n = 1 + len([x for x in red.glorietas if x.get('outer') == g['id']])
         g['ring_lanes_real'] = n
