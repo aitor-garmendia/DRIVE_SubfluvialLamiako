@@ -297,7 +297,10 @@ bool ATrafficCar::GetRoundaboutPlanLaneChange(ASplineRoad*& OutLane, bool& bOutH
 	// pierde), sin cambiarse nada mas nacer y con sitio por delante para la maniobra.
 	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
 	const float DistToEnd = SplineActor->Spline->GetSplineLength() - GetCachedDistanceAlongSpline(SplineActor->Spline);
-	if (!IsLaneChangeCandidateAllowed(Best) || Now - SpawnTime < SpawnGraceTime || DistToEnd < 2500.f)
+	// Tambien en el destino: Eje81D_M1 tenia de vecino a Eje81D_M0, de 20 m; los que se pasaban a el en el metro 15 se
+	// quedaban atravesados al acabarse el carril a mitad de maniobra.
+	const float TargetDistToEnd = Best->Spline->GetSplineLength() - GetCachedDistanceAlongSpline(Best->Spline);
+	if (!IsLaneChangeCandidateAllowed(Best) || Now - SpawnTime < SpawnGraceTime || DistToEnd < 2500.f || TargetDistToEnd < 2500.f)
 	{
 		return false;
 	}

@@ -107,34 +107,33 @@ const ASplineRoad* ATrafficCar::ChooseNextRoad() const
 		return nullptr;
 	}
 
-	// Plan de glorieta: en un abanico de carriles de acceso, fuera las ramas que llevan a otro carril de la misma
-	// glorieta (las que no van a ella, p.ej. un carril directo, siguen con su peso).
+	// Plan de glorieta: en un abanico de carriles de acceso, las ramas que llevan a otro carril de la misma glorieta
+	// ceden su peso a las que llevan al previsto. Las que no van a la glorieta conservan exactamente su probabilidad
+	// (antes se quitaban las otras y estas ganaban proporcion: al Eje32 bajo Artaza iba la mitad en vez de un tercio).
+	TArray<uint32> PlanMasks;
+	bool bPlanFilter = false;
+	const uint32 PlanWant = RbPlanLane >= 0 ? (1u << RbPlanLane) : 0u;
 	if (RbPlanCtrl && RbPlanLane >= 0 && ValidNext.Num() > 1)
 	{
-		const uint32 Want = 1u << RbPlanLane;
-		TArray<uint32> Masks;
-		bool bAnyGood = false;
 		for (const ASplineRoad* N : ValidNext)
 		{
-			Masks.Add(GetRoundaboutPlanReachMask(N));
-			bAnyGood |= (Masks.Last() & Want) != 0;
-		}
-		if (bAnyGood)
-		{
-			TArray<ASplineRoad*> Kept;
-			for (int32 i = 0; i < ValidNext.Num(); ++i)
-			{
-				if (Masks[i] == 0 || (Masks[i] & Want))
-				{
-					Kept.Add(ValidNext[i]);
-				}
-			}
-			ValidNext = MoveTemp(Kept);
+			PlanMasks.Add(GetRoundaboutPlanReachMask(N));
+			bPlanFilter |= (PlanMasks.Last() & PlanWant) != 0;
 		}
 	}
 
 	if (!bRandomizeNextRoad || ValidNext.Num() == 1)
 	{
+		if (bPlanFilter)
+		{
+			for (int32 i = 0; i < ValidNext.Num(); ++i)
+			{
+				if (PlanMasks[i] & PlanWant)
+				{
+					return ValidNext[i];
+				}
+			}
+		}
 		return ValidNext[0];
 	}
 
@@ -168,6 +167,25 @@ const ASplineRoad* ATrafficCar::ChooseNextRoad() const
 			for (int32 i = 0; i < ValidNext.Num(); ++i)
 			{
 				Weights[i] = bStraight[i] ? Share / NumStraight : (1.f - Share) / NumTurn;
+			}
+		}
+	}
+
+	if (bPlanFilter)
+	{
+		float RbMass = 0.f, GoodMass = 0.f;
+		for (int32 i = 0; i < ValidNext.Num(); ++i)
+		{
+			RbMass += PlanMasks[i] ? Weights[i] : 0.f;
+			GoodMass += (PlanMasks[i] & PlanWant) ? Weights[i] : 0.f;
+		}
+		for (int32 i = 0; i < ValidNext.Num(); ++i)
+		{
+			if (PlanMasks[i])
+			{
+				Weights[i] = (PlanMasks[i] & PlanWant)
+					? (GoodMass > KINDA_SMALL_NUMBER ? Weights[i] * RbMass / GoodMass : RbMass)
+					: 0.f;
 			}
 		}
 	}

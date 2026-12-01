@@ -440,9 +440,66 @@ class RedMarcas(Red):
         self._lado_incorporaciones()
         self._dedup()
         self._vecinos_parciales()
+        self._vecinos_que_acaban()
         self._reajustar_incorporaciones()
         self._validar_referencias()
         self._stoplines()       # despues de validar: la linea de ceda se busca en la pieza que de verdad llega al anillo
+
+    def _vecinos_que_acaban(self):
+        """El vecino (left/right) se acaba bastante antes que la pieza y sigue en otra: Eje81D_M1 (134 m) tenia a la
+        izquierda a Eje81D_M0 (20 m), que sigue como Eje81D_M0b. El vecino vale para toda la pieza, asi que quien se
+        cambiaba en el metro 15 caia en un carril a punto de acabarse y se quedaba atravesado. La pieza se parte donde
+        acaba el vecino y el segundo trozo toma como vecino la continuacion que va a su lado (o ninguno)."""
+        cambios = 0
+        for p in list(self.piezas):
+            for lado in ('left', 'right'):
+                q = getattr(p, lado)
+                if q is None or p.closed or p not in self.piezas or q not in self.piezas:
+                    continue
+                A = np.array(p.pts); acum = np.r_[0, np.cumsum(np.hypot(np.diff(A[:, 0]), np.diff(A[:, 1])))]
+                d1 = np.hypot(A[:, 0] - q.p1[0], A[:, 1] - q.p1[1]); k = int(d1.argmin())
+                if d1[k] > 6.0 or acum[k] < 5.0 or acum[-1] - acum[k] <= VECINO_TARDE_M or k >= len(A) - 2:
+                    continue          # el vecino llega casi al final (o no esta al lado cuando acaba)
+                if q.merge_target is p or q.role == 'merge' or not q.next:
+                    continue          # el vecino se pierde aqui (Eje104D_M8 junto a M7): partir p dejaba su incorporacion
+                                      # apuntando al trozo que empieza donde el acaba
+                sig = None            # continuacion del vecino que sigue al lado de p
+                for n in q.next:
+                    if n.closed or n not in self.piezas or len(n.pts) < 2:
+                        continue
+                    B = np.array(n.pts); m = min(len(B) - 1, max(1, len(B) // 3))
+                    dd = np.hypot(A[k:, 0] - B[m, 0], A[k:, 1] - B[m, 1]); i = int(dd.argmin())
+                    if 2.0 <= dd[i] <= 5.0 and ang(n.heads[m], p.heads[k + i]) < math.radians(25):
+                        sig = n
+                        break
+                if sig is None:
+                    continue          # sin continuacion al lado no se gana nada partiendo
+                pa, pb = self.cortar(p, k)
+                setattr(pb, lado, sig)
+                otro = 'right' if lado == 'left' else 'left'
+                if sig is not None and getattr(sig, otro) in (pa, None):
+                    setattr(sig, otro, pb)
+                opp = {'left': 'right', 'right': 'left'}
+                for r in list(self.piezas):     # quien tenia a p de vecino (salvo q, que solo va junto a pa)
+                    if r is sig or r is q:
+                        continue
+                    for lr in ('left', 'right'):
+                        if getattr(r, lr) is not pa:
+                            continue
+                        R = np.array(r.pts); racum = np.r_[0, np.cumsum(np.hypot(np.diff(R[:, 0]), np.diff(R[:, 1])))]
+                        dj = np.hypot(R[:, 0] - pb.p0[0], R[:, 1] - pb.p0[1]); jr = int(dj.argmin())
+                        if dj[jr] <= 6.0 and racum[jr] >= 5.0 and racum[-1] - racum[jr] >= 5.0 and 1 <= jr < len(R) - 1:
+                            # r va al lado de las dos partes: se parte tambien, cada trozo con la suya
+                            ra, rb = self.cortar(r, jr)
+                            setattr(ra, lr, pa); setattr(rb, lr, pb)
+                            if getattr(pb, opp[lr]) is ra:
+                                setattr(pb, opp[lr], rb)
+                        else:
+                            setattr(r, lr, self._parte_cercana(R[len(R) // 2], pa, pb))
+                cambios += 1
+                self.notas.append(f"vecino {lado} de {p.id}: {q.id} acaba a los {acum[k]:.0f} m, se parte; luego "
+                                  f"{sig.id if sig else 'ninguno'}")
+        return cambios
 
     def _desdobles(self, nuevos):
         for p, v in nuevos:

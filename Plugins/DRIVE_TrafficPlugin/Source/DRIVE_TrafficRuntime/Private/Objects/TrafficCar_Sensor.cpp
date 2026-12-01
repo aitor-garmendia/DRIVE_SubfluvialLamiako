@@ -220,6 +220,12 @@ float ATrafficCar::ComputeForwardSensorCapCmps(float CurrentSpeedCmps)
 			continue;
 		}
 		const FVector OLoc = Other->GetActorLocation();
+		// Otro nivel (paso inferior/superior): la busqueda y el contacto son en planta, y los coches del Eje32 frenaban
+		// por los del anillo de Artaza, 10 m por encima. Margen para rampas: 3 m + 10 % de la distancia en planta.
+		if (FMath::Abs(OLoc.Z - Loc.Z) > 300.f + 0.1f * FVector::Dist2D(OLoc, Loc))
+		{
+			continue;
+		}
 		const FVector OFwd = Other->GetActorForwardVector().GetSafeNormal2D();
 		const float OHalfW = SensorHalfWidthCm(Other);
 		const float OHalfL = Other->VehicleLengthCm * 0.5f;
