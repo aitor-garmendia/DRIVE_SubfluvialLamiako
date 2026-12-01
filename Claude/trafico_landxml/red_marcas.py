@@ -919,7 +919,9 @@ def generar(path=r'E:/MAIN/DRIVE/MOTODRIVE/MOISEBIM/TSL.xml'):
     red = RedMarcas(path); red.construir(); red.enlazar(); return red
 
 
-def a_ue(red):
+def a_ue(red, firme=True):
+    """firme=True: carriles ajustados al firme del mapa (ajuste_firme.py, con firme_muestras.json.gz). Para volver a
+    muestrear hay que exportar SIN ajustar (firme=False): las muestras son relativas a los carriles sin mover."""
     doc = RL.a_ue(red)
     G = {g['id']: g for g in doc['glorietas']}
     for g in red.glorietas:
@@ -941,6 +943,10 @@ def a_ue(red):
         n = 1 + len([x for x in red.glorietas if x.get('outer') == g['id']])
         g['ring_lanes_real'] = n
     doc['origen'] = 'Marcas viales de TSL-CA-GE TrazadoArtaza/TrazadoBallonti (IFC Istram) + ejes de Para_Drive.xml (trazado 2024) y secciones de TSL.xml (LandXML 2022)'
+    if firme:
+        import ajuste_firme
+        r = ajuste_firme.ajustar(doc, notas=doc['notas'])
+        doc['firme_ajustado'] = {k: v for k, v in r.items() if k != 'detalle'}
     return doc
 
 
