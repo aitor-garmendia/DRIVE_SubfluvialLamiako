@@ -1,0 +1,39 @@
+# python comparar_pruebas.py tag1[:json] tag2[:json] ...  (en la carpeta de los logs prueba_<tag>.log de las pruebas -game -RenderOffscreen)   -> incidentes a igual tiempo simulado + glorietas + carriles peores
+# Los incidentes a menos de HUECO_M de un hueco del firme del mapa de pruebas (huecos_sinrenderdoc.json, de
+# huecos_firme.py) se cuentan aparte: alli falta calzada en SinRenderDoc y no son fallos de la red.
+import re, sys, json, collections, math, datetime as D
+AQ = 'E:/MAIN/DRIVE/MOTODRIVE/MOISEBIM/DRIVE_SubfluvialLamiako/DRIVE_SubfluvialLamiako/Claude/trafico_landxml/'
+JC = AQ + 'ue_subfluvial_marcas.json'
+HUECO_M = 8.0
+H = [(x, y) for _, _, x, y in json.load(open(AQ + 'huecos_sinrenderdoc.json', encoding='utf-8'))['huecos']]
+
+
+def en_hueco(x, y):
+    return any(math.hypot(x - a, y - b) <= HUECO_M * 100 for a, b in H)
+
+
+def t(s): return D.datetime.strptime(s, '%Y.%m.%d-%H.%M.%S:%f')
+
+
+for arg in sys.argv[1:]:
+    tag, _, js = arg.partition(':')
+    P = json.load(open(js or JC, encoding='utf-8'))['piezas']
+    L = open(f'prueba_{tag}.log', encoding='utf-8', errors='ignore').read()
+    m = re.search(r'\[(\S+?)\]\[\s*\d+\]LogTemp: Display: GLORIETA G_Eje60 t=60 ', L)
+    if not m:
+        print(tag, 'sin marca de tiempo'); continue
+    t0 = t(m.group(1)) - D.timedelta(seconds=60)
+    ev = [(t(a), int(b), en_hueco(float(x), float(y))) for a, b, x, y in re.findall(
+        r'\[(\S+?)\]\[\s*\d+\]LogTrafficPopulator: Display: PARADO_FUERA \S+ carril=SplineRoad_(\d+) .*?pos=\((-?[\d.]+),(-?[\d.]+)\)', L)]
+    fin = max([e for e, _, _ in ev], default=t0)
+
+    def c(mins, hueco=None):
+        return sum(1 for e, _, h in ev if (e - t0).total_seconds() <= mins * 60 and (hueco is None or h == hueco))
+    st = []
+    for g in ('G_Eje60', 'G_Eje101', 'G_Eje103'):
+        x = re.findall(g + r' t=180 entradas=(\d+) salidas=(\d+) en_anillo=(\d+)', L)
+        st.append(g[2:] + '=' + ('/'.join(x[0]) if x else '-'))
+    peor = collections.Counter(P[i]['id'] for e, i, h in ev if (e - t0).total_seconds() <= 180 and i < len(P) and not h)
+    print(f'{tag:9s} RED 3min={c(3, False):3d} 5min={c(5, False):3d}   (huecos del mapa: {c(3, True)} / {c(5, True)})  '
+          f'cubierto={(fin - t0).total_seconds()/60:.1f}  t180 ent/sal/anillo: ' + ' '.join(st))
+    print('          ' + ', '.join(f'{k}={v}' for k, v in peor.most_common(6)))
