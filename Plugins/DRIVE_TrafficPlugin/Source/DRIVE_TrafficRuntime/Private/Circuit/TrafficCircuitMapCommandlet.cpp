@@ -1185,6 +1185,9 @@ namespace CircuitES
 				En.EntrySOnRing = RingS(A->Spline->GetLocationAtSplinePoint(A->Spline->GetNumberOfSplinePoints() - 1, ESplineCoordinateSpace::World));
 				RB->Entries.Add(En);
 			}
+			// Pesos de las salidas (opcional): {"carril": peso}; el generador los pone segun los carriles de cada ramal.
+			const TSharedPtr<FJsonObject>* ExitWeights = nullptr;
+			O->TryGetObjectField(TEXT("exit_weights"), ExitWeights);
 			for (const TSharedPtr<FJsonValue>& E : O->GetArrayField(TEXT("exits")))
 			{
 				ASplineRoad* X = Get(E->AsString());
@@ -1194,6 +1197,11 @@ namespace CircuitES
 				FRoundaboutExit Ex;
 				Ex.ExitLane = X;
 				Ex.ExitSOnRing = RingS(X->Spline->GetLocationAtSplinePoint(0, ESplineCoordinateSpace::World));
+				double W = 1.0;
+				if (ExitWeights && (*ExitWeights)->TryGetNumberField(E->AsString(), W))
+				{
+					Ex.Weight = (float)W;
+				}
 				RB->Exits.Add(Ex);
 			}
 			++NumRb;

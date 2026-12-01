@@ -730,6 +730,13 @@ class RedMarcas(Red):
                 continue
             h0 = hz['lanes'][0].heads[0]
             grp = sorted(hz['lanes'], key=lambda q: lateral(h0, q.p0))
+            # carril de salida corto que no lleva a ninguna parte, habiendo otro en el ramal (Eje71D_M1 en Artaza: 28 m
+            # y se vuelve a juntar con el M0): el coche que salia por el se quedaba parado al final sin poder
+            # incorporarse y la cola llenaba el anillo. Fuera.
+            for w in [x for x in grp if not x.next and x.length() < 40.0]:
+                if len(grp) > 1:
+                    self.notas.append(f"{g['id']}: carril de salida {w.id} ({w.length():.0f} m, sin continuacion) se quita")
+                    self.quitar(w); grp.remove(w)
 
             def del_anillo(w):
                 q, r, j = union(ring, w, False, hz['lim_s'])
@@ -863,6 +870,16 @@ def a_ue(red):
             G[g['id']]['outer'] = g['outer']; G[g['id']]['yield_to'] = g['yield_to']
         if 'ramales' in g:
             G[g['id']]['ramales'] = g['ramales']
+            # peso de cada salida del anillo: carriles del ramal repartidos entre sus salidas desde el anillo (un ramal
+            # de 3 carriles atrae mas trafico que uno de 1)
+            salen = set(G[g['id']]['exits']); pesos = {}
+            for r in g['ramales']:
+                if r['tipo'] != 'salida':
+                    continue
+                desde = [c for c in r['carriles'] if c in salen]
+                for c in desde:
+                    pesos[c] = round(len(r['carriles']) / len(desde), 3)
+            G[g['id']]['exit_weights'] = pesos
     for g in doc['glorietas']:
         n = 1 + len([x for x in red.glorietas if x.get('outer') == g['id']])
         g['ring_lanes_real'] = n

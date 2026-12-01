@@ -1359,6 +1359,30 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Traffic|Roundabout")
 	ASplineRoad* DesiredRoundaboutExitRoad = nullptr;
 
+	/** Plan de glorieta: a menos de RoundaboutPlanAheadCm de una glorieta el coche elige ya la salida y el carril de
+	 *  acceso que le toca (DGT: derecho para la primera salida, izquierdos para las lejanas). En las bifurcaciones
+	 *  coge la rama que lleva a ese carril y, si va por uno paralelo, se cambia si hay hueco. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout|Plan")
+	bool bRoundaboutLanePlanning = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout|Plan")
+	float RoundaboutPlanAheadCm = 40000.f;
+
+	UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="Traffic|Roundabout|Plan")
+	ATrafficRoundaboutController* RbPlanCtrl = nullptr;
+
+	UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="Traffic|Roundabout|Plan")
+	ASplineRoad* RbPlanExit = nullptr;
+
+	/** Carril de acceso previsto (0 = el derecho, que va al anillo exterior) y puesto de la salida (0 = la primera). */
+	UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="Traffic|Roundabout|Plan")
+	int32 RbPlanLane = -1;
+
+	UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="Traffic|Roundabout|Plan")
+	int32 RbPlanRank = -1;
+
+	const ASplineRoad* RbPlanCheckedRoad = nullptr;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout")
 	float RoundaboutApproachSpeedKmh = 8.f;
 
@@ -1911,6 +1935,13 @@ private:
 	float ComputeRoundaboutTargetSpeed_Cmps() const;
 	bool ShouldStopForRoundabout() const;
 	void UpdatePlannedRoundaboutExit();
+	/** Plan de glorieta al cambiar de carril/pieza (ver bRoundaboutLanePlanning). */
+	void UpdateRoundaboutPlan();
+	void ClearRoundaboutPlan();
+	/** Mascara de carriles de acceso (bit k = carril k) de la glorieta del plan alcanzables desde Road siguiendo NextRoads. */
+	uint32 GetRoundaboutPlanReachMask(const ASplineRoad* Road) const;
+	/** Cambio de carril que pide el plan: OutLane (vecino al que pasarse) o bOutHold (ya va bien: no cambiarse por gusto). */
+	bool GetRoundaboutPlanLaneChange(ASplineRoad*& OutLane, bool& bOutHold) const;
 
 	bool GetRoundaboutDistanceToDesiredExit(float& OutDistToExitCm, float& OutExitS) const;
 	bool IsDesiredRoundaboutExitBlocked(float& OutGapCm) const;

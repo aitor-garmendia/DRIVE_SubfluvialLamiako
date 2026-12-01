@@ -526,6 +526,28 @@ void ATrafficCar::UpdateHighwayLaneChange(float DeltaTime)
 	}
 	HighwayEvalTimer = FMath::FRandRange(0.4f, 0.8f);
 
+	// Plan de glorieta (accesos de 70 km/h): pasarse al carril previsto con hueco; si ya se va bien, nada mas.
+	{
+		ASplineRoad* RbLane = nullptr;
+		bool bRbHold = false;
+		if (GetRoundaboutPlanLaneChange(RbLane, bRbHold) && RbLane)
+		{
+			float Incentive = 0.f;
+			bool bSafe = false;
+			if (Now - SpawnTime >= SpawnGraceTime && Now - LastLaneChangeWorldTime >= HighwayMinTimeBetweenChangesSec &&
+				EvaluateHighwayLaneChange(RbLane, Incentive, bSafe) && bSafe && Now - HighwayLastCommitTrySec > 0.25f)
+			{
+				HighwayLastCommitTrySec = Now;
+				CommitLaneChange(RbLane, ComputeHighwayTargetS(RbLane));
+			}
+			return;
+		}
+		if (bRbHold)
+		{
+			return;
+		}
+	}
+
 	if (Now - SpawnTime < SpawnGraceTime ||
 		Now - LastLaneChangeWorldTime < HighwayMinTimeBetweenChangesSec ||
 		Now - HighwayLastCancelSec < 3.f)

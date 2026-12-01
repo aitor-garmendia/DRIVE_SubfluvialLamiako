@@ -6,6 +6,7 @@
 #include "Subsystems/TrafficVehicleRegistrySubsystem.h"
 #include "Components/SplineComponent.h"
 #include "DrawDebugHelpers.h"
+#include "EngineUtils.h"
 
 ATrafficRoundaboutController::ATrafficRoundaboutController()
 {
@@ -25,12 +26,67 @@ void ATrafficRoundaboutController::BeginPlay()
 	{
 		AutoComputeEntryExitSFromSplinePoints();
 	}
+
+	if (OuterRing)
+	{
+		OuterRing->InnerRings.AddUnique(this);
+	}
+	StatsNextLogSec = StatsLogIntervalSec;
+}
+
+float ATrafficRoundaboutController::GetExitWeight(const ASplineRoad* ExitLane) const
+{
+	for (const FRoundaboutExit& Exit : Exits)
+	{
+		if (Exit.ExitLane == ExitLane)
+		{
+			return FMath::Max(0.f, Exit.Weight);
+		}
+	}
+	return 1.f;
 }
 
 void ATrafficRoundaboutController::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	Evaluate();
+	if (!OuterRing && StatsLogIntervalSec > 0.f && GetWorld() && GetWorld()->GetTimeSeconds() >= StatsNextLogSec)
+	{
+		StatsNextLogSec = GetWorld()->GetTimeSeconds() + StatsLogIntervalSec;
+		int32 OnRing = RingLane && RingLane->VehicleList ? RingLane->VehicleList->GetVehicleCount() : 0;
+		for (const ATrafficRoundaboutController* In : InnerRings)
+		{
+			OnRing += In && In->RingLane && In->RingLane->VehicleList ? In->RingLane->VehicleList->GetVehicleCount() : 0;
+		}
+#if WITH_EDITOR
+		const FString Name = GetActorLabel();
+#else
+		const FString Name = GetName();
+#endif
+		UE_LOG(LogTemp, Display,
+			TEXT("GLORIETA %s t=%.0f entradas=%d salidas=%d en_anillo=%d pasos_al_exterior=%d planes=%d llegadas_con_plan=%d carril_previsto=%d salida_prevista=%d"),
+			*Name, GetWorld()->GetTimeSeconds(), StatEntered, StatExited, OnRing, StatTransfers, StatPlans,
+			StatPlanArrivals, StatPlanLaneOk, StatPlanExitKept);
+		// Coches en el anillo: carril, salida buscada, velocidad y coches en esa salida (para ver atascos).
+		for (TActorIterator<ATrafficCar> It(GetWorld()); It; ++It)
+		{
+			const ATrafficCar* C = *It;
+			const ASplineRoad* L = C ? C->SplineActor : nullptr;
+			if (!L || !L->bIsRoundaboutRing || !L->RoundaboutController || L->RoundaboutController->GetOuterController() != this)
+			{
+				continue;
+			}
+			const ASplineRoad* X = C->DesiredRoundaboutExitRoad;
+#if WITH_EDITOR
+			const FString XName = X ? X->GetActorLabel() : TEXT("-");
+#else
+			const FString XName = GetNameSafe(X);
+#endif
+			UE_LOG(LogTemp, Display, TEXT("GLORIETA %s   coche=%s anillo=%d salida=%s kmh=%.1f estado=%d coches_en_salida=%d"),
+				*Name, *C->GetName(), L->RoundaboutController->GetRingLevel(), *XName, C->GetForwardSpeedKmh(),
+				(int32)C->RoundaboutDriveState, X && X->VehicleList ? X->VehicleList->GetVehicleCount() : -1);
+		}
+	}
 	if (bDebugRoundabout && RingLane && RingLane->Spline && GetWorld())
 	{
 		DebugDrawEntryExitPoints();
@@ -799,6 +855,7 @@ void ATrafficRoundaboutController::NotifyVehicleEntered(ATrafficCar* Car)
 	{
 		return;
 	}
+	++GetOuterController()->StatEntered;
 
 	float EntryS = -1.f;
 

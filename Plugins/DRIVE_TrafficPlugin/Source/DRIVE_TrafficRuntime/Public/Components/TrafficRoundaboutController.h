@@ -29,6 +29,10 @@ struct FRoundaboutExit
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	float ExitSOnRing = 0.f;
+
+	/** Peso relativo de esta salida al elegir destino (el generador lo pone segun los carriles del ramal). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	float Weight = 1.f;
 };
 
 USTRUCT()
@@ -127,6 +131,30 @@ public:
 	/** Carriles del anillo que cruza quien entra por este controlador (los exteriores): tambien necesita hueco en ellos. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout|Multicarril")
 	TArray<ATrafficRoundaboutController*> YieldToRings;
+
+	/** Carriles interiores de esta glorieta (solo en el exterior; se rellena en BeginPlay desde OuterRing). */
+	UPROPERTY(Transient, VisibleAnywhere, Category="Traffic|Roundabout|Multicarril")
+	TArray<ATrafficRoundaboutController*> InnerRings;
+
+	/** Carril de la glorieta: 0 = exterior, k = k-esimo interior. */
+	int32 GetRingLevel() const { return OuterRing ? FMath::Max(1, YieldToRings.Num()) : 0; }
+	/** Controlador del carril exterior de esta glorieta (el propio si ya lo es). */
+	ATrafficRoundaboutController* GetOuterController() { return OuterRing ? OuterRing : this; }
+	const ATrafficRoundaboutController* GetOuterController() const { return OuterRing ? OuterRing : this; }
+	/** Peso de una salida (1 si no esta en la lista). */
+	float GetExitWeight(const ASplineRoad* ExitLane) const;
+
+	/** Contadores (en el exterior, de toda la glorieta) y su volcado al log cada StatsLogIntervalSec (0 = nunca). */
+	int32 StatEntered = 0;
+	int32 StatExited = 0;
+	int32 StatTransfers = 0;
+	int32 StatPlans = 0;
+	int32 StatPlanArrivals = 0;
+	int32 StatPlanLaneOk = 0;
+	int32 StatPlanExitKept = 0;
+	float StatsNextLogSec = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout|Debug")
+	float StatsLogIntervalSec = 60.f;
 
 	/** Hueco en este anillo para un coche que lo cruza o se incorpora en el punto P (desde otro carril de la glorieta). */
 	bool AcceptsGapAt(const ATrafficCar* Candidate, const FVector& P, float CandidateEtaSec, float RequiredSec) const;

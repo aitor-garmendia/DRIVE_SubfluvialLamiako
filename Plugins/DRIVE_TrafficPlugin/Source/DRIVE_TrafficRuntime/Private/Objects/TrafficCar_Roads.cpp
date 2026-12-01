@@ -107,6 +107,32 @@ const ASplineRoad* ATrafficCar::ChooseNextRoad() const
 		return nullptr;
 	}
 
+	// Plan de glorieta: en un abanico de carriles de acceso, fuera las ramas que llevan a otro carril de la misma
+	// glorieta (las que no van a ella, p.ej. un carril directo, siguen con su peso).
+	if (RbPlanCtrl && RbPlanLane >= 0 && ValidNext.Num() > 1)
+	{
+		const uint32 Want = 1u << RbPlanLane;
+		TArray<uint32> Masks;
+		bool bAnyGood = false;
+		for (const ASplineRoad* N : ValidNext)
+		{
+			Masks.Add(GetRoundaboutPlanReachMask(N));
+			bAnyGood |= (Masks.Last() & Want) != 0;
+		}
+		if (bAnyGood)
+		{
+			TArray<ASplineRoad*> Kept;
+			for (int32 i = 0; i < ValidNext.Num(); ++i)
+			{
+				if (Masks[i] == 0 || (Masks[i] & Want))
+				{
+					Kept.Add(ValidNext[i]);
+				}
+			}
+			ValidNext = MoveTemp(Kept);
+		}
+	}
+
 	if (!bRandomizeNextRoad || ValidNext.Num() == 1)
 	{
 		return ValidNext[0];

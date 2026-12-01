@@ -1117,6 +1117,7 @@ void ATrafficCar::Tick(float DeltaTime)
 							if (ActiveRoundaboutController)
 							{
 								ActiveRoundaboutController->NotifyVehicleExitedRing(this);
+								++ActiveRoundaboutController->GetOuterController()->StatExited;
 							}
 
 							if (MoveComp)
@@ -1398,98 +1399,117 @@ void ATrafficCar::Tick(float DeltaTime)
 				!bCurrentLaneForcedMerge &&
 				!bCooperatingAtMerge)
 			{
-				ASplineRoad* ReturnLane = nullptr;
-				const bool bWantsReturn = ShouldReturnToPreferredLane(ReturnLane);
-				const bool bForceReturn = ShouldForceReturnToPreferredLane();
-
-				if (bForceReturn && !ReturnLane)
-				{
-					ReturnLane = PreferredCruiseLane;
-				}
-
-				if ((bWantsReturn || bForceReturn) && ReturnLane)
+				// Plan de glorieta: pasarse al carril que lleva al acceso previsto (solo con hueco) o, si ya se va bien,
+				// no cambiarse por gusto.
+				ASplineRoad* RbLane = nullptr;
+				bool bRbHold = false;
+				if (GetRoundaboutPlanLaneChange(RbLane, bRbHold) && RbLane)
 				{
 					float Gain_ms = 0.f;
 					float S_Target = -1.f;
-					bool bSF = false;
-					bool bSB = false;
-					bool bBC = false;
-					float tF = 0.f;
-					float tB = 0.f;
-
-					IsSafeAndUseful(ReturnLane, Gain_ms, S_Target, &bSF, &bSB, &bBC, &tF, &tB);
-
-					const bool bSafeReturn =
-						bSF && bSB && bBC &&
-						(tF > (T_Front + 0.20f)) &&
-						(tB > (T_Back + 0.15f));
-
-					const bool bNormalReturnAcceptable =
-						Gain_ms >= -FMath::Max(ReturnGainThreshold_ms, 1.0f);
-
-					const bool bForcedReturnAcceptable =
-						bForceReturn &&
-						Gain_ms >= -FMath::Max(ForcedReturnAllowedNegativeGain_ms, 1.0f);
-
-					if (bSafeReturn && (bNormalReturnAcceptable || bForcedReturnAcceptable))
+					bool bSF = false, bSB = false, bBC = false;
+					float tF = 0.f, tB = 0.f;
+					IsSafeAndUseful(RbLane, Gain_ms, S_Target, &bSF, &bSB, &bBC, &tF, &tB);
+					if (bSF && bSB && bBC && S_Target >= 0.f)
 					{
-						CommitLaneChange(ReturnLane, S_Target);
+						CommitLaneChange(RbLane, S_Target);
 					}
 				}
-				else if (ShouldConsiderLaneChange())
+				else if (!bRbHold)
 				{
-					ASplineRoad* Candidates[2] = {
-						(SplineActor ? SplineActor->LeftParallel : nullptr),
-						(SplineActor ? SplineActor->RightParallel : nullptr)
-					};
+					ASplineRoad* ReturnLane = nullptr;
+					const bool bWantsReturn = ShouldReturnToPreferredLane(ReturnLane);
+					const bool bForceReturn = ShouldForceReturnToPreferredLane();
 
-					ASplineRoad* Best = nullptr;
-					float BestGain = 0.f;
-					float BestS = -1.f;
-
-					for (ASplineRoad* Cand : Candidates)
+					if (bForceReturn && !ReturnLane)
 					{
-						if (!Cand || !Cand->VehicleList || !Cand->Spline)
-						{
-							continue;
-						}
+						ReturnLane = PreferredCruiseLane;
+					}
 
-						if (!IsLaneChangeCandidateAllowed(Cand))
-						{
-							continue;
-						}
-
+					if ((bWantsReturn || bForceReturn) && ReturnLane)
+					{
 						float Gain_ms = 0.f;
 						float S_Target = -1.f;
-						bool bSF = false, bSB = false, bBC = false;
-						float tF = 0.f, tB = 0.f;
+						bool bSF = false;
+						bool bSB = false;
+						bool bBC = false;
+						float tF = 0.f;
+						float tB = 0.f;
 
-						const bool bUsefulAndSafe =
-							IsSafeAndUseful(Cand, Gain_ms, S_Target, &bSF, &bSB, &bBC, &tF, &tB);
+						IsSafeAndUseful(ReturnLane, Gain_ms, S_Target, &bSF, &bSB, &bBC, &tF, &tB);
 
-						if (bUsefulAndSafe)
+						const bool bSafeReturn =
+							bSF && bSB && bBC &&
+							(tF > (T_Front + 0.20f)) &&
+							(tB > (T_Back + 0.15f));
+
+						const bool bNormalReturnAcceptable =
+							Gain_ms >= -FMath::Max(ReturnGainThreshold_ms, 1.0f);
+
+						const bool bForcedReturnAcceptable =
+							bForceReturn &&
+							Gain_ms >= -FMath::Max(ForcedReturnAllowedNegativeGain_ms, 1.0f);
+
+						if (bSafeReturn && (bNormalReturnAcceptable || bForcedReturnAcceptable))
 						{
-							const bool bCandidateIsPreferredLane = (Cand == PreferredCruiseLane);
-							const float RequiredGain =
-								bCandidateIsPreferredLane
-								? UsefulGain_ms
-								: (UsefulGain_ms + NormalExtraUsefulGain_ms);
+							CommitLaneChange(ReturnLane, S_Target);
+						}
+					}
+					else if (ShouldConsiderLaneChange())
+					{
+						ASplineRoad* Candidates[2] = {
+							(SplineActor ? SplineActor->LeftParallel : nullptr),
+							(SplineActor ? SplineActor->RightParallel : nullptr)
+						};
 
-							if (Gain_ms >= RequiredGain)
+						ASplineRoad* Best = nullptr;
+						float BestGain = 0.f;
+						float BestS = -1.f;
+
+						for (ASplineRoad* Cand : Candidates)
+						{
+							if (!Cand || !Cand->VehicleList || !Cand->Spline)
 							{
-								if (!Best || Gain_ms > BestGain)
+								continue;
+							}
+
+							if (!IsLaneChangeCandidateAllowed(Cand))
+							{
+								continue;
+							}
+
+							float Gain_ms = 0.f;
+							float S_Target = -1.f;
+							bool bSF = false, bSB = false, bBC = false;
+							float tF = 0.f, tB = 0.f;
+
+							const bool bUsefulAndSafe =
+								IsSafeAndUseful(Cand, Gain_ms, S_Target, &bSF, &bSB, &bBC, &tF, &tB);
+
+							if (bUsefulAndSafe)
+							{
+								const bool bCandidateIsPreferredLane = (Cand == PreferredCruiseLane);
+								const float RequiredGain =
+									bCandidateIsPreferredLane
+									? UsefulGain_ms
+									: (UsefulGain_ms + NormalExtraUsefulGain_ms);
+
+								if (Gain_ms >= RequiredGain)
 								{
-									Best = Cand;
-									BestGain = Gain_ms;
-									BestS = S_Target;
+									if (!Best || Gain_ms > BestGain)
+									{
+										Best = Cand;
+										BestGain = Gain_ms;
+										BestS = S_Target;
+									}
 								}
 							}
 						}
-					}
 
-					if (Best)
-					{
-						CommitLaneChange(Best, BestS);
+						if (Best)
+						{
+							CommitLaneChange(Best, BestS);
+						}
 					}
 				}
 			}

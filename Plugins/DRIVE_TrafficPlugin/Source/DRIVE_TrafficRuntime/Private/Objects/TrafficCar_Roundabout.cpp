@@ -17,6 +17,294 @@
 
 using namespace TrafficCarPrivate;
 
+namespace
+{
+	ATrafficRoundaboutController* RbOuterOf(const ASplineRoad* A)
+	{
+		ATrafficRoundaboutController* C = A ? A->RoundaboutController : nullptr;
+		return C ? C->GetOuterController() : nullptr;
+	}
+
+	float RbRoadLenCm(const ASplineRoad* R)
+	{
+		return R && R->Spline ? R->Spline->GetSplineLength() : 0.f;
+	}
+
+	FVector RbRoadEnd(const ASplineRoad* R)
+	{
+		return R->Spline->GetLocationAtSplinePoint(R->Spline->GetNumberOfSplinePoints() - 1, ESplineCoordinateSpace::World);
+	}
+
+	/** Accesos a glorieta alcanzables desde From por NextRoads (sin atravesar anillos) empezando a menos de BudgetCm. */
+	void CollectRoundaboutApproaches(const ASplineRoad* From, float BudgetCm, int32 Hops, TArray<const ASplineRoad*>& Out,
+		TSet<const ASplineRoad*>& Seen)
+	{
+		if (!From || !From->Spline || Hops < 0 || BudgetCm < 0.f || Seen.Contains(From))
+		{
+			return;
+		}
+		Seen.Add(From);
+		if (From->bIsRoundaboutApproach && From->RoundaboutController)
+		{
+			Out.AddUnique(From);
+			return;
+		}
+		if (From->bIsRoundaboutRing)
+		{
+			return;
+		}
+		const float Rest = BudgetCm - RbRoadLenCm(From);
+		for (const ASplineRoad* N : From->NextRoads)
+		{
+			CollectRoundaboutApproaches(N, Rest, Hops - 1, Out, Seen);
+		}
+	}
+}
+
+void ATrafficCar::ClearRoundaboutPlan()
+{
+	RbPlanCtrl = nullptr;
+	RbPlanExit = nullptr;
+	RbPlanLane = -1;
+	RbPlanRank = -1;
+}
+
+uint32 ATrafficCar::GetRoundaboutPlanReachMask(const ASplineRoad* Road) const
+{
+	if (!RbPlanCtrl || !Road)
+	{
+		return 0;
+	}
+	TArray<const ASplineRoad*> Found;
+	TSet<const ASplineRoad*> Seen;
+	CollectRoundaboutApproaches(Road, 1.5f * RoundaboutPlanAheadCm, 10, Found, Seen);
+	uint32 Mask = 0;
+	for (const ASplineRoad* A : Found)
+	{
+		if (RbOuterOf(A) == RbPlanCtrl)
+		{
+			Mask |= 1u << FMath::Clamp(A->RoundaboutController->GetRingLevel(), 0, 31);
+		}
+	}
+	return Mask;
+}
+
+void ATrafficCar::UpdateRoundaboutPlan()
+{
+	if (!SplineActor || SplineActor == RbPlanCheckedRoad)
+	{
+		return;
+	}
+	RbPlanCheckedRoad = SplineActor;
+	// -TrafficSinPlanGlorieta: sin plan (comparar con el comportamiento anterior).
+	static const bool bCmdSinPlan = FParse::Param(FCommandLine::Get(), TEXT("TrafficSinPlanGlorieta"));
+	if (!bRoundaboutLanePlanning || bCmdSinPlan || SplineActor->bIsRoundaboutRing || !SplineActor->Spline)
+	{
+		// En el anillo el plan ya se ha usado (la salida va en DesiredRoundaboutExitRoad).
+		ClearRoundaboutPlan();
+		return;
+	}
+
+	TArray<const ASplineRoad*> Found;
+	TSet<const ASplineRoad*> Seen;
+	const float S = GetCachedDistanceAlongSpline(SplineActor->Spline);
+	CollectRoundaboutApproaches(SplineActor, RoundaboutPlanAheadCm + S, 10, Found, Seen);
+	ATrafficRoundaboutController* Outer = Found.Num() > 0 ? RbOuterOf(Found[0]) : nullptr;
+	if (!Outer || !Outer->RingLane || !Outer->RingLane->Spline)
+	{
+		ClearRoundaboutPlan();
+		return;
+	}
+	if (RbPlanCtrl == Outer && RbPlanExit)
+	{
+		return; // ya planificado (cambio de carril o pieza siguiente camino de la misma glorieta)
+	}
+	ClearRoundaboutPlan();
+
+	// Referencia: el acceso alcanzable mas a la derecha (nivel de anillo mas bajo).
+	const ASplineRoad* Ref = nullptr;
+	for (const ASplineRoad* A : Found)
+	{
+		if (RbOuterOf(A) == Outer && (!Ref || A->RoundaboutController->GetRingLevel() < Ref->RoundaboutController->GetRingLevel()))
+		{
+			Ref = A;
+		}
+	}
+	const FVector RefEnd = RbRoadEnd(Ref);
+
+	// Carriles del ramal: accesos de la glorieta (todos sus anillos) que acaban a menos de 30 m del de referencia.
+	int32 NumLanes = 1;
+	auto Scan = [&](const ATrafficRoundaboutController* C)
+	{
+		for (const FRoundaboutEntry& E : C->Entries)
+		{
+			if (E.ApproachLane && E.ApproachLane->Spline && FVector::Dist2D(RbRoadEnd(E.ApproachLane), RefEnd) < 3000.f)
+			{
+				NumLanes = FMath::Max(NumLanes, C->GetRingLevel() + 1);
+			}
+		}
+	};
+	Scan(Outer);
+	for (const ATrafficRoundaboutController* In : Outer->InnerRings)
+	{
+		if (In)
+		{
+			Scan(In);
+		}
+	}
+
+	// Salidas por orden desde la entrada.
+	const USplineComponent* RS = Outer->RingLane->Spline;
+	const float RLen = RS->GetSplineLength();
+	const float EntryS = RS->GetDistanceAlongSplineAtSplineInputKey(RS->FindInputKeyClosestToWorldLocation(RefEnd));
+	struct FEx { ASplineRoad* Lane; float D; float W; };
+	TArray<FEx> Ex;
+	for (const FRoundaboutExit& X : Outer->Exits)
+	{
+		if (X.ExitLane && X.ExitLane->Spline && X.ExitLane->VehicleList && RLen > 1.f)
+		{
+			Ex.Add({ X.ExitLane, FMath::Fmod(X.ExitSOnRing - EntryS + 2.f * RLen, RLen), FMath::Max(0.f, X.Weight) });
+		}
+	}
+	if (Ex.Num() == 0)
+	{
+		return;
+	}
+	Ex.Sort([](const FEx& A, const FEx& B) { return A.D < B.D; });
+	const int32 NE = Ex.Num();
+
+	// Carril segun el puesto de la salida: la primera por el derecho, las lejanas por los izquierdos.
+	auto LaneFor = [NE, NumLanes](int32 R)
+	{
+		if (NumLanes <= 1 || NE <= 1 || R == 0)
+		{
+			return 0;
+		}
+		return FMath::Clamp(FMath::RoundToInt((float)R / (float)(NE - 1) * (float)(NumLanes - 1)), 0, NumLanes - 1);
+	};
+
+	// Solo salidas cuyo carril se puede alcanzar desde aqui o desde los carriles de al lado.
+	uint32 Mask = 0;
+	RbPlanCtrl = Outer; // GetRoundaboutPlanReachMask filtra por la glorieta del plan
+	for (const ASplineRoad* R : { (const ASplineRoad*)SplineActor, (const ASplineRoad*)SplineActor->LeftParallel, (const ASplineRoad*)SplineActor->RightParallel })
+	{
+		Mask |= GetRoundaboutPlanReachMask(R);
+	}
+	TArray<int32> Cand;
+	for (int32 R = 0; R < NE; ++R)
+	{
+		if (Mask == 0 || (Mask & (1u << LaneFor(R))))
+		{
+			Cand.Add(R);
+		}
+	}
+	if (Cand.Num() == 0)
+	{
+		for (int32 R = 0; R < NE; ++R)
+		{
+			Cand.Add(R);
+		}
+	}
+
+	// Cambio de sentido: la ultima salida, si queda cerca antes de la entrada (menos de un cuarto de vuelta).
+	int32 Rank = INDEX_NONE;
+	const int32 UTurn = NE - 1;
+	const bool bIsUTurn = NE > 1 && (RLen - Ex[UTurn].D) < 0.25f * RLen;
+	if (bIsUTurn && Cand.Contains(UTurn))
+	{
+		if (FMath::FRand() < FMath::Clamp(Outer->UTurnShare, 0.f, 1.f))
+		{
+			Rank = UTurn;
+		}
+		else if (Cand.Num() > 1)
+		{
+			Cand.Remove(UTurn);
+		}
+	}
+	if (Rank == INDEX_NONE)
+	{
+		float Sum = 0.f;
+		for (const int32 R : Cand)
+		{
+			Sum += Ex[R].W;
+		}
+		Rank = Cand[FMath::RandRange(0, Cand.Num() - 1)];
+		if (Sum > KINDA_SMALL_NUMBER)
+		{
+			float X = FMath::FRand() * Sum;
+			for (const int32 R : Cand)
+			{
+				X -= Ex[R].W;
+				if (X <= 0.f)
+				{
+					Rank = R;
+					break;
+				}
+			}
+		}
+	}
+
+	RbPlanExit = Ex[Rank].Lane;
+	RbPlanRank = Rank;
+	RbPlanLane = LaneFor(Rank);
+	++Outer->StatPlans;
+}
+
+bool ATrafficCar::GetRoundaboutPlanLaneChange(ASplineRoad*& OutLane, bool& bOutHold) const
+{
+	OutLane = nullptr;
+	bOutHold = false;
+	if (!RbPlanCtrl || RbPlanLane < 0 || !SplineActor || SplineActor->bIsRoundaboutRing || SplineActor->bIsRoundaboutExit)
+	{
+		return false;
+	}
+	const uint32 Want = 1u << RbPlanLane;
+	const uint32 Mine = GetRoundaboutPlanReachMask(SplineActor);
+	if (Mine == 0)
+	{
+		return false; // este carril no lleva a la glorieta del plan
+	}
+	if (Mine & Want)
+	{
+		bOutHold = true; // ya va por un carril que lleva al bueno: no cambiarse por gusto
+		return false;
+	}
+	ASplineRoad* Best = nullptr;
+	for (ASplineRoad* C : { SplineActor->LeftParallel, SplineActor->RightParallel })
+	{
+		if (C && C->Spline && C->VehicleList && (GetRoundaboutPlanReachMask(C) & Want))
+		{
+			Best = C;
+			break;
+		}
+	}
+	if (!Best)
+	{
+		// Ningun vecino lleva directamente: acercarse hacia el lado bueno (bit k = carril k contando desde la derecha).
+		const int32 MyMax = 31 - FMath::CountLeadingZeros(Mine);
+		const int32 MyMin = FMath::CountTrailingZeros(Mine);
+		ASplineRoad* Dir = RbPlanLane > MyMax ? SplineActor->LeftParallel : (RbPlanLane < MyMin ? SplineActor->RightParallel : nullptr);
+		if (Dir && Dir->Spline && Dir->VehicleList && GetRoundaboutPlanReachMask(Dir) != 0)
+		{
+			Best = Dir;
+		}
+	}
+	if (!Best)
+	{
+		return false;
+	}
+	// Mismas restricciones que un cambio normal (nada desde/hacia accesos de glorieta o cruce, ni a un carril que se
+	// pierde), sin cambiarse nada mas nacer y con sitio por delante para la maniobra.
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	const float DistToEnd = SplineActor->Spline->GetSplineLength() - GetCachedDistanceAlongSpline(SplineActor->Spline);
+	if (!IsLaneChangeCandidateAllowed(Best) || Now - SpawnTime < SpawnGraceTime || DistToEnd < 2500.f)
+	{
+		return false;
+	}
+	OutLane = Best;
+	return true;
+}
+
 void ATrafficCar::UpdateRoundaboutControllerBinding()
 {
 	if (!SplineActor)
@@ -36,10 +324,61 @@ void ATrafficCar::UpdatePlannedRoundaboutExit()
 		return;
 	}
 
+	ATrafficRoundaboutController* OuterCtrl = ActiveRoundaboutController->GetOuterController();
+
+	// Salida que quedaba de la glorieta anterior (salida que lleva directa a otro acceso): no vale aqui.
+	if (DesiredRoundaboutExitRoad && RbOuterOf(DesiredRoundaboutExitRoad) != OuterCtrl)
+	{
+		DesiredRoundaboutExitRoad = nullptr;
+	}
+
 	if (DesiredRoundaboutExitRoad && DesiredRoundaboutExitRoad->Spline && DesiredRoundaboutExitRoad->VehicleList)
 	{
 		return;
 	}
+
+	// Salida decidida antes de llegar (UpdateRoundaboutPlan). Desde un carril interior no se toma la primera salida.
+	if (RbPlanCtrl == OuterCtrl && RbPlanExit && RbPlanExit->Spline && RbPlanExit->VehicleList)
+	{
+		const int32 MyLevel = ActiveRoundaboutController->GetRingLevel();
+		++OuterCtrl->StatPlanArrivals;
+		if (MyLevel == RbPlanLane)
+		{
+			++OuterCtrl->StatPlanLaneOk;
+		}
+		ASplineRoad* PlanExit = RbPlanExit;
+		const int32 PlanRank = RbPlanRank;
+		ClearRoundaboutPlan(); // usado (o descartado): no se cuenta dos veces
+		if (!(MyLevel > 0 && PlanRank == 0))
+		{
+			++OuterCtrl->StatPlanExitKept;
+			DesiredRoundaboutExitRoad = PlanExit;
+			return;
+		}
+	}
+
+	auto PickWeighted = [](const TArray<ASplineRoad*>& L, const ATrafficRoundaboutController* C) -> ASplineRoad*
+	{
+		float Sum = 0.f;
+		for (const ASplineRoad* X : L)
+		{
+			Sum += C->GetExitWeight(X);
+		}
+		if (Sum <= KINDA_SMALL_NUMBER)
+		{
+			return L[FMath::RandRange(0, L.Num() - 1)];
+		}
+		float R = FMath::FRand() * Sum;
+		for (ASplineRoad* X : L)
+		{
+			R -= C->GetExitWeight(X);
+			if (R <= 0.f)
+			{
+				return X;
+			}
+		}
+		return L.Last();
+	};
 
 	TArray<ASplineRoad*> ValidExits;
 
@@ -87,7 +426,7 @@ void ATrafficCar::UpdatePlannedRoundaboutExit()
 				ValidExits.RemoveAt(First);
 			}
 		}
-		DesiredRoundaboutExitRoad = ValidExits[FMath::RandRange(0, ValidExits.Num() - 1)];
+		DesiredRoundaboutExitRoad = PickWeighted(ValidExits, ExitCtrl);
 		return;
 	}
 
@@ -136,12 +475,13 @@ void ATrafficCar::UpdatePlannedRoundaboutExit()
 		ValidExits.RemoveAt(UTurnIdx);
 	}
 
-	const int32 Index = FMath::RandRange(0, ValidExits.Num() - 1);
-	DesiredRoundaboutExitRoad = ValidExits[Index];
+	DesiredRoundaboutExitRoad = PickWeighted(ValidExits, ActiveRoundaboutController);
 }
 
 void ATrafficCar::UpdateRoundaboutState()
 {
+	UpdateRoundaboutPlan();
+
 	if (!SplineActor || !SplineActor->Spline)
 	{
 		RoundaboutDriveState = ERoundaboutDriveState::None;
@@ -455,6 +795,7 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	{
 		return false;
 	}
+	++Outer->GetOuterController()->StatTransfers;
 	Inner->NotifyVehicleExitedRing(this);
 	ActiveRoundaboutController = Outer;
 	RoundaboutEntryStartSOnRing = TargetS;

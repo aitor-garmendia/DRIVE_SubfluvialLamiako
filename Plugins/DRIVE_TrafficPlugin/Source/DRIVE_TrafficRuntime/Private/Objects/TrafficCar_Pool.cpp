@@ -95,6 +95,8 @@ void ATrafficCar::ResetTrafficState()
 	RoundaboutDriveState = ERoundaboutDriveState::None;
 	ActiveRoundaboutController = nullptr;
 	DesiredRoundaboutExitRoad = nullptr;
+	ClearRoundaboutPlan();
+	RbPlanCheckedRoad = nullptr;
 
 	RoundaboutEntryStartSOnRing = -1.f;
 	RoundaboutEntryStartTime = -BIG_NUMBER;
