@@ -107,4 +107,16 @@ private:
 
 	/** -TrafficViews="x,y,z,pitch,yaw;..." (cm, grados): capturas HighResShot desde cada vista. */
 	void TakeNextShot();
+
+	/** -TrafficVideo="x,y,z,pitch,yaw" [-TrafficVideoFps=5 -TrafficVideoStart=30 -TrafficVideoSec=300
+	 *  -TrafficVideoFoco="x,y,radio"]: camara fija y una captura cada 1/fps s; en cada una, al log (VIDEO) el estado de
+	 *  los coches a menos de radio del foco, para cruzar las imagenes con lo que decide cada coche. */
+	FTimerHandle VideoTimer;
+	FTransform VideoView;
+	FVector VideoFocus = FVector::ZeroVector;
+	float VideoFocusRadiusCm = 3000.f;
+	double VideoEndSec = 0.0;
+	int32 VideoFrame = 0;
+	bool bVideoPlaced = false;
+	void TakeVideoFrame();
 };

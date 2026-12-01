@@ -132,6 +132,92 @@ void ATrafficCircuitPopulator::BeginPlay()
 			GetWorldTimerManager().SetTimer(ShotTimer, this, &ATrafficCircuitPopulator::TakeNextShot, 1.5f, true, StartAt);
 		}
 	}
+
+	FString Video;
+	if (FParse::Value(Cmd, TEXT("TrafficVideo="), Video, false))
+	{
+		Video.TrimQuotesInline();
+		TArray<FString> V;
+		Video.ParseIntoArray(V, TEXT(","));
+		if (V.Num() >= 5)
+		{
+			VideoView = FTransform(FRotator(FCString::Atof(*V[3]), FCString::Atof(*V[4]), 0.f),
+				FVector(FCString::Atof(*V[0]), FCString::Atof(*V[1]), FCString::Atof(*V[2])));
+			float Fps = 5.f, StartAt = 30.f, Sec = 300.f;
+			FParse::Value(Cmd, TEXT("TrafficVideoFps="), Fps);
+			FParse::Value(Cmd, TEXT("TrafficVideoStart="), StartAt);
+			FParse::Value(Cmd, TEXT("TrafficVideoSec="), Sec);
+			VideoFocus = VideoView.GetLocation();
+			FString Foco;
+			if (FParse::Value(Cmd, TEXT("TrafficVideoFoco="), Foco, false))
+			{
+				Foco.TrimQuotesInline();
+				TArray<FString> F;
+				Foco.ParseIntoArray(F, TEXT(","));
+				if (F.Num() >= 3)
+				{
+					VideoFocus = FVector(FCString::Atof(*F[0]), FCString::Atof(*F[1]), VideoView.GetLocation().Z);
+					VideoFocusRadiusCm = FCString::Atof(*F[2]);
+				}
+			}
+			VideoEndSec = StartAt + Sec;
+			GetWorldTimerManager().SetTimer(VideoTimer, this, &ATrafficCircuitPopulator::TakeVideoFrame,
+				1.f / FMath::Clamp(Fps, 0.5f, 30.f), true, StartAt);
+		}
+	}
+}
+
+void ATrafficCircuitPopulator::TakeVideoFrame()
+{
+	UWorld* W = GetWorld();
+	APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+	if (!PC)
+	{
+		return;
+	}
+	if (W->GetTimeSeconds() >= VideoEndSec)
+	{
+		GetWorldTimerManager().ClearTimer(VideoTimer);
+		UE_LOG(LogTrafficPopulator, Display, TEXT("VIDEO fin (%d capturas)"), VideoFrame);
+		return;
+	}
+	if (!bVideoPlaced)
+	{
+		if (APawn* Pawn = PC->GetPawn())
+		{
+			Pawn->SetActorLocation(VideoView.GetLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		PC->SetControlRotation(VideoView.Rotator());
+		bVideoPlaced = true;
+		return;
+	}
+	PC->ConsoleCommand(TEXT("HighResShot 1"));
+	FString Cars;
+	for (TActorIterator<ATrafficCar> It(W); It; ++It)
+	{
+		const ATrafficCar* C = *It;
+		if (!C || !C->IsPoolActive() || FVector::Dist2D(C->GetActorLocation(), VideoFocus) > VideoFocusRadiusCm)
+		{
+			continue;
+		}
+		float S = 0.f, Lat = 0.f, LaneYaw = 0.f;
+		if (C->SplineActor && C->SplineActor->Spline)
+		{
+			const USplineComponent* Sp = C->SplineActor->Spline;
+			const float Key = Sp->FindInputKeyClosestToWorldLocation(C->GetActorLocation());
+			S = Sp->GetDistanceAlongSplineAtSplineInputKey(Key);
+			Lat = FVector::Dist2D(Sp->GetLocationAtSplineInputKey(Key, ESplineCoordinateSpace::World), C->GetActorLocation());
+			LaneYaw = Sp->GetDirectionAtSplineInputKey(Key, ESplineCoordinateSpace::World).Rotation().Yaw;
+		}
+		const FTrafficCarDiagnostics& D = C->GetDiagnostics();
+		Cars += FString::Printf(TEXT(" | %s %s s=%.1f lat=%.2f yaw=%.0f/%.0f kmh=%.1f obj=%.1f sensor=%s@%.0f lider=%.0f pedal=%d freno=%.2f lc=%d evita=%d obst=%.0f cruce=%d"),
+			*GetNameSafe(C).Replace(TEXT("BP_TrafficCar_"), TEXT("")), *GetNameSafe(C->SplineActor), S / 100.f, Lat / 100.f,
+			C->GetActorRotation().Yaw, LaneYaw, C->GetForwardSpeedKmh(), D.TargetKmh, *D.SensorBlocker,
+			D.SensorGapCm < 1.0e6f ? D.SensorGapCm : -1.f, D.bHasLeader ? D.LeaderGapCm : -1.f, (int32)D.PedalPath, D.BrakeOut,
+			(int32)C->LaneChangeState, C->bMandatoryObstacleAvoidance ? 1 : 0, D.ObstacleKmh, (int32)C->IntersectionDriveState);
+	}
+	UE_LOG(LogTrafficPopulator, Display, TEXT("VIDEO %d t=%.2f%s"), VideoFrame, W->GetTimeSeconds(), *Cars);
+	++VideoFrame;
 }
 
 void ATrafficCircuitPopulator::TakeNextShot()
