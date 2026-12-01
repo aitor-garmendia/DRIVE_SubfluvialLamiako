@@ -22,6 +22,10 @@ SALTO_BORDE_CM = 4.0
 HOLGURA_CM = 110.0          # medio coche (~90 cm) + margen
 HOLGURA_CAIDA_CM = 150.0    # junto a una caida de mas de CAIDA_CM
 CAIDA_CM = 15.0
+EXTRA_CURVA_CM = 80.0       # holgura extra por el exterior de una curva de R_REF_M (proporcional a la curvatura)
+R_REF_M = 120.0
+R_CURVA_M = 600.0           # con radios mayores no se aplica...
+R_CURVA_MIN_M = 80.0        # ...ni en curvas mas cerradas (van despacio y apartarse hacia dentro cierra aun mas el giro)
 VECINO_MIN_CM = 300.0       # distancia minima al carril vecino tras desplazar
 HUECO_JUNTA_CM = 75.0       # junta sin suelo que aun cuenta como escalon si detras hay suelo a otra altura
 DESPL_MAX_CM = 150.0
@@ -40,7 +44,7 @@ def cargar(path=MUESTRAS):
         return json.load(f)
 
 
-def _estacion(fila, paso, lat_max):
+def _estacion(fila, paso, lat_max, curv=0.0):
     """(desplazamiento cm (+ derecha), cota del suelo en la nueva posicion respecto al carril o None, sin_suelo)."""
     n = len(fila); c = n // 2
     if fila[c] is None:
@@ -73,6 +77,14 @@ def _estacion(fila, paso, lat_max):
     der = lat(kr) + paso / 2 if sd is not None else 1e9
     hi = HOLGURA_CAIDA_CM if (si or 0) > CAIDA_CM else HOLGURA_CM
     hd = HOLGURA_CAIDA_CM if (sd or 0) > CAIDA_CM else HOLGURA_CM
+    # en curva los coches se abren (el controlador va 0,6-0,8 m hacia fuera a 45 km/h con R 120 m: Eje36D_M0 se
+    # estrellaba contra la isleta de la bifurcacion bajo Artaza): mas holgura por el exterior
+    if 1.0 / (R_CURVA_M * 100.0) < abs(curv) <= 1.0 / (R_CURVA_MIN_M * 100.0):
+        extra = min(EXTRA_CURVA_CM, EXTRA_CURVA_CM * R_REF_M * 100.0 * abs(curv))
+        if curv > 0:
+            hi += extra        # giro a la derecha (rumbo creciente en UE): el exterior es la izquierda
+        else:
+            hd += extra
     shift = 0.0
     if der - izq < hi + hd:
         shift = (izq + der) / 2 if abs(izq) < 1e8 and abs(der) < 1e8 else 0.0
@@ -90,6 +102,29 @@ def _estacion(fila, paso, lat_max):
     shift = float(np.clip(shift, -DESPL_MAX_CM, DESPL_MAX_CM))
     k = int(round((shift + lat_max) / paso)); k = min(max(k, kl), kr)
     return shift, fila[k], False
+
+
+def _curvaturas(P, acum, ss, base=600.0):
+    """Curvatura (1/cm) en cada estacion, con signo: + = giro a la derecha (rumbo creciente en UE, Y hacia abajo)."""
+    def pt(s_):
+        return np.array([np.interp(s_, acum, P[:, 0]), np.interp(s_, acum, P[:, 1])])
+    out = []
+    for s_ in ss:
+        a, b, c = pt(max(0.0, s_ - base)), pt(s_), pt(min(acum[-1], s_ + base))
+        if np.hypot(*(b - a)) < 1 or np.hypot(*(c - b)) < 1:
+            out.append(0.0); continue
+        d = (math.atan2(c[1] - b[1], c[0] - b[0]) - math.atan2(b[1] - a[1], b[0] - a[0]) + math.pi) % (2 * math.pi) - math.pi
+        out.append(d / max(1.0, 0.5 * (np.hypot(*(b - a)) + np.hypot(*(c - b)))))
+    return out
+
+
+def _radio_min(P):
+    Q = np.asarray(P, float)[:, :2]
+    if len(Q) < 3:
+        return 1e12
+    ds = np.hypot(*np.diff(Q, axis=0).T); h = np.unwrap(np.arctan2(np.diff(Q[:, 1]), np.diff(Q[:, 0])))
+    k = np.abs(np.diff(h)) / ((ds[1:] + ds[:-1]) / 2 + 1e-9)
+    return 1.0 / max(float(k.max()), 1e-12)
 
 
 def _suavizar(v, w=5):
@@ -138,11 +173,8 @@ def ajustar(doc, muestras=None, notas=None):
         L = acum[-1]
         if L < LARGO_MIN_CM or abs(L - mp['largo']) > 200.0:
             continue                                    # corta, o la pieza ha cambiado desde el muestreo
-        ss = np.array([e[0] for e in mp['est']]); sh = []; dz = []; nos = 0
-        for _, fila in mp['est']:
-            a, b, sin = _estacion(fila, paso, lat_max)
-            sh.append(a); dz.append(0.0 if b is None else float(b)); nos += sin
-        sh = _suavizar(sh, 3)
+        ss = np.array([e[0] for e in mp['est']])
+        cv = _curvaturas(P, acum, ss)
         # sin acercarse a menos de VECINO_MIN_CM del carril de al lado en el sentido del desplazamiento (Eje81D_M0b se
         # echaba 1,4 m encima del M1b, que va sobre el hueco entre calzadas); antes de las rampas, para que queden suaves
         Pst = np.array([[np.interp(s_, acum, P[:, 0]), np.interp(s_, acum, P[:, 1])] for s_ in ss])
@@ -157,25 +189,39 @@ def ajustar(doc, muestras=None, notas=None):
             # el tope tambien en rampa (solo crece PENDIENTE_LAT desde sus minimos): las rampas del desplazamiento
             # se extienden a los lados y no deben pasarse
             topes[signo] = np.min(tope[None, :] + np.abs(ss[:, None] - ss[None, :]) * PENDIENTE_LAT, axis=1)
+
         def limitar(v):
             v = v.copy()
             for signo, t in topes.items():
                 m_ = v * signo > 0
                 v[m_] = signo * np.minimum(np.abs(v[m_]), t[m_])
             return v
-        sh = limitar(_rampa(limitar(sh), ss, L)) if L >= LARGO_DESPL_CM else np.zeros_like(sh)
-        dz = _rampa(_suavizar(dz), ss, L, envolvente=False)
-        if np.max(np.abs(dz)) < COTA_MIN_CM:
-            dz[:] = 0.0
+
+        def calcular(curvas):
+            sh_, dz_, nos_ = [], [], 0
+            for (_, fila), c_ in zip(mp['est'], cv if curvas else [0.0] * len(cv)):
+                a_, b_, sin_ = _estacion(fila, paso, lat_max, c_)
+                sh_.append(a_); dz_.append(0.0 if b_ is None else float(b_)); nos_ += sin_
+            sh_ = _suavizar(sh_, 3)
+            sh_ = limitar(_rampa(limitar(sh_), ss, L)) if L >= LARGO_DESPL_CM else np.zeros_like(sh_)
+            dz_ = _rampa(_suavizar(dz_), ss, L, envolvente=False)
+            if np.max(np.abs(dz_)) < COTA_MIN_CM:
+                dz_[:] = 0.0
+            shp, dzp = np.interp(acum, ss, sh_), np.interp(acum, ss, dz_)
+            Q_ = P.copy()
+            for i in range(len(P)):
+                a_, b_ = P[max(0, i - 1)], P[min(len(P) - 1, i + 1)]
+                dx, dy = b_[0] - a_[0], b_[1] - a_[1]; n = math.hypot(dx, dy) or 1.0; dx, dy = dx / n, dy / n
+                Q_[i, 0] = P[i, 0] - dy * shp[i]; Q_[i, 1] = P[i, 1] + dx * shp[i]; Q_[i, 2] = P[i, 2] + dzp[i]
+            return sh_, dz_, nos_, Q_
+
+        sh, dz, nos, Q = calcular(True)
+        # la holgura de curva no debe cerrar el giro (Eje98D_M0 pasaba de R 71 a 44 m por la rampa del tramo vecino)
+        if _radio_min(Q) < 0.8 * _radio_min(P):
+            sh, dz, nos, Q = calcular(False)
         if np.max(np.abs(sh)) < 5.0 and not np.any(dz):
             res['sin_suelo'] += nos
             continue
-        shp = np.interp(acum, ss, sh); dzp = np.interp(acum, ss, dz)
-        Q = P.copy()
-        for i in range(len(P)):
-            a, b = P[max(0, i - 1)], P[min(len(P) - 1, i + 1)]
-            dx, dy = b[0] - a[0], b[1] - a[1]; n = math.hypot(dx, dy) or 1.0; dx, dy = dx / n, dy / n
-            Q[i, 0] = P[i, 0] - dy * shp[i]; Q[i, 1] = P[i, 1] + dx * shp[i]; Q[i, 2] = P[i, 2] + dzp[i]
         p['pts'] = [[round(float(x), 1) for x in q] for q in Q]
         md, mz = float(np.max(np.abs(sh))), float(np.max(np.abs(dz)))
         res['ajustadas'] += 1; res['desplazadas'] += md >= 5.0; res['recotadas'] += mz > 0

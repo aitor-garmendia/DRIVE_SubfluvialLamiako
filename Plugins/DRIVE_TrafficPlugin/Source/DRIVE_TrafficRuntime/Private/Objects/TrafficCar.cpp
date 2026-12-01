@@ -512,6 +512,8 @@ void ATrafficCar::Tick(float DeltaTime)
 		float SteerCmd = CalculateSteeringInput(SplineActor);
 		// Integral lenta del desvio lateral (solo autovia, fuera de cambios de carril): el controlador de rumbo + pure
 		// pursuit deja el coche desplazado hacia fuera en curvas largas.
+		// (Probada tambien en ciudad, sumada tras la curva del volante: el desvio tipico a 25-55 km/h subio de 40 a
+		// 70 cm. En ciudad se compensa en los datos: ajuste_firme.py da mas holgura por el exterior de las curvas.)
 		if (CompW <= 0.f)
 		{
 			SteerIntegral = 0.f;

@@ -210,11 +210,12 @@ void ATrafficCircuitPopulator::TakeVideoFrame()
 			LaneYaw = Sp->GetDirectionAtSplineInputKey(Key, ESplineCoordinateSpace::World).Rotation().Yaw;
 		}
 		const FTrafficCarDiagnostics& D = C->GetDiagnostics();
-		Cars += FString::Printf(TEXT(" | %s %s s=%.1f lat=%.2f yaw=%.0f/%.0f kmh=%.1f obj=%.1f sensor=%s@%.0f lider=%.0f pedal=%d freno=%.2f lc=%d evita=%d obst=%.0f cruce=%d"),
+		Cars += FString::Printf(TEXT(" | %s %s s=%.1f lat=%.2f yaw=%.0f/%.0f kmh=%.1f obj=%.1f sensor=%s@%.0f lider=%.0f pedal=%d freno=%.2f lc=%d evita=%d obst=%.0f cruce=%d xt=%.0f off=%.0f"),
 			*GetNameSafe(C).Replace(TEXT("BP_TrafficCar_"), TEXT("")), *GetNameSafe(C->SplineActor), S / 100.f, Lat / 100.f,
 			C->GetActorRotation().Yaw, LaneYaw, C->GetForwardSpeedKmh(), D.TargetKmh, *D.SensorBlocker,
 			D.SensorGapCm < 1.0e6f ? D.SensorGapCm : -1.f, D.bHasLeader ? D.LeaderGapCm : -1.f, (int32)D.PedalPath, D.BrakeOut,
-			(int32)C->LaneChangeState, C->bMandatoryObstacleAvoidance ? 1 : 0, D.ObstacleKmh, (int32)C->IntersectionDriveState);
+			(int32)C->LaneChangeState, C->bMandatoryObstacleAvoidance ? 1 : 0, D.ObstacleKmh, (int32)C->IntersectionDriveState,
+			C->LastCrossTrackCm, C->LaneCenterOffsetCm);
 	}
 	UE_LOG(LogTrafficPopulator, Display, TEXT("VIDEO %d t=%.2f%s"), VideoFrame, W->GetTimeSeconds(), *Cars);
 	++VideoFrame;
