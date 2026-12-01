@@ -10,6 +10,10 @@ Para cada estacion de cada carril:
   - si un borde queda a menos de HOLGURA_CM del eje, el carril se desplaza hacia dentro sin acercarse al otro borde
     a menos de HOLGURA_CM (si no caben los dos, se centra en la franja); como mucho DESPL_MAX_CM;
   - la cota del carril pasa a la del suelo en su nueva posicion si difieren mas de COTA_MIN_CM.
+Pero donde el mapa tiene una linea pintada a cada lado (marcas_mapa.json.gz, de ue_exportar_marcas_mapa.py), MANDAN
+LAS MARCAS: el carril se centra entre ellas y el firme solo corrige la cota. Las marcas del mapa no son exactamente las
+de los IFC de 2025 de los que sale la red (Eje82D_M2 iba sobre la linea de borde, Eje73D_M0 a 40 cm), y la holgura
+por el firme sacaba carriles de su carril pintado (Eje36D_M0 a 1 m): el usuario veia que no casaban con la geometria.
 Los desplazamientos se suavizan a lo largo del carril y se anulan en los extremos (los enlaces con las piezas vecinas
 no se mueven). Las muestras deben tomarse sobre la red SIN ajustar (a_ue(red, firme=False)).
 """
@@ -18,6 +22,12 @@ import numpy as np
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 MUESTRAS = os.path.join(AQUI, 'firme_muestras.json.gz')
+MARCAS_MAPA = os.path.join(AQUI, 'marcas_mapa.json.gz')
+MARCA_ANCHO_MIN_CM, MARCA_ANCHO_MAX_CM = 260.0, 430.0   # entre las dos lineas que delimitan UN carril (mas ancho: se ha saltado un hueco de discontinua y cogido la linea de otro carril)
+MARCA_LON_CM = 80.0         # lineas que cuentan: a menos de esto hacia delante/atras de la estacion
+MARCA_DESC_MAX_CM = 200.0
+MARCA_SUAVIZADO_EST = 9     # mediana del descentrado (estaciones de 2 m)
+GLORIETA_SIN_MARCAS_CM = 2500.0   # final de los accesos y principio de las salidas: la curva al anillo no se toca
 SALTO_BORDE_CM = 4.0
 HOLGURA_CM = 110.0          # medio coche (~90 cm) + margen
 HOLGURA_CAIDA_CM = 150.0    # junto a una caida de mas de CAIDA_CM
@@ -26,7 +36,7 @@ EXTRA_CURVA_CM = 80.0       # holgura extra por el exterior de una curva de R_RE
 R_REF_M = 120.0
 R_CURVA_M = 600.0           # con radios mayores no se aplica...
 R_CURVA_MIN_M = 80.0        # ...ni en curvas mas cerradas (van despacio y apartarse hacia dentro cierra aun mas el giro)
-VECINO_MIN_CM = 300.0       # distancia minima al carril vecino tras desplazar
+VECINO_MIN_CM = 270.0       # distancia minima al carril vecino tras desplazar
 HUECO_JUNTA_CM = 75.0       # junta sin suelo que aun cuenta como escalon si detras hay suelo a otra altura
 DESPL_MAX_CM = 150.0
 COTA_MIN_CM = 5.0
@@ -35,6 +45,61 @@ LARGO_DESPL_CM = 4000.0     # mas cortas: solo cota (no hay sitio para rampas su
 EXTREMO_CM = 600.0
 PENDIENTE_LAT = 0.02        # cm de desplazamiento (o de cota) por cm recorrido
 REDONDEO_EST = 9            # media movil final (estaciones de 2 m)
+
+
+def compactar_marcas_mapa(src=os.path.join(AQUI, 'marcas_mapa.json'), dst=MARCAS_MAPA):
+    """marcas_mapa.json (ue_exportar_marcas_mapa.py) -> marcas_mapa.json.gz: vertices unicos en rejilla de 10 cm."""
+    d = json.load(open(src))
+    P = np.array([p for m in d['mallas'] for p in m['pts']], float)
+    P = np.unique(np.round(P / 10.0).astype(np.int64), axis=0) * 10
+    with gzip.open(dst, 'wt', encoding='utf-8') as f:
+        json.dump({'mapa': d.get('mapa'), 'pts': P.tolist()}, f, separators=(',', ':'))
+    return len(P)
+
+
+_MARCAS = None
+
+
+def _marcas():
+    global _MARCAS
+    if _MARCAS is None:
+        if not os.path.exists(MARCAS_MAPA):
+            _MARCAS = (None, None)
+        else:
+            from scipy.spatial import cKDTree
+            with gzip.open(MARCAS_MAPA, 'rt', encoding='utf-8') as f:
+                M = np.array(json.load(f)['pts'], float)
+            _MARCAS = (M, cKDTree(M[:, :2]))
+    return _MARCAS
+
+
+def _descentrados(p, P, acum, ss):
+    """Por estacion: cuanto hay que mover el carril (cm, + derecha) para centrarlo entre las lineas pintadas del mapa,
+    o NaN si no hay una linea a cada lado (o es un enlace, o la curva de union de una glorieta)."""
+    M, kd = _marcas()
+    out = np.full(len(ss), np.nan)
+    if M is None or p['id'].startswith('E_'):
+        return out
+    L = acum[-1]
+    for k, s_ in enumerate(ss):
+        if (p.get('role') == 'rb_approach' and s_ > L - GLORIETA_SIN_MARCAS_CM) or                 (p.get('role') == 'rb_exit' and s_ < GLORIETA_SIN_MARCAS_CM):
+            continue
+        i = min(max(1, int(np.searchsorted(acum, s_))), len(P) - 1)
+        x, y, z = (float(np.interp(s_, acum, P[:, c])) for c in range(3))
+        dx, dy = P[i, 0] - P[i - 1, 0], P[i, 1] - P[i - 1, 1]; n = math.hypot(dx, dy) or 1.0; dx, dy = dx / n, dy / n
+        idx = kd.query_ball_point((x, y), 450.0)
+        if not idx:
+            continue
+        Q = M[idx]
+        lon = (Q[:, 0] - x) * dx + (Q[:, 1] - y) * dy; lat = -(Q[:, 0] - x) * dy + (Q[:, 1] - y) * dx
+        ok = (np.abs(lon) < MARCA_LON_CM) & (np.abs(Q[:, 2] - z) < 250)
+        izq = lat[ok & (lat < -20)]; der = lat[ok & (lat > 20)]
+        if len(izq) == 0 or len(der) == 0:
+            continue
+        di, dd = -izq.max(), der.min()
+        if MARCA_ANCHO_MIN_CM <= di + dd <= MARCA_ANCHO_MAX_CM:
+            out[k] = float(np.clip((dd - di) / 2.0, -MARCA_DESC_MAX_CM, MARCA_DESC_MAX_CM))
+    return out
 
 
 def cargar(path=MUESTRAS):
@@ -175,6 +240,12 @@ def ajustar(doc, muestras=None, notas=None):
             continue                                    # corta, o la pieza ha cambiado desde el muestreo
         ss = np.array([e[0] for e in mp['est']])
         cv = _curvaturas(P, acum, ss)
+        desc = _descentrados(p, P, acum, ss)
+        # las mallas pintadas dan un centro ruidoso (vertices de trazos, flechas): mediana ancha antes de usarlo
+        if np.any(~np.isnan(desc)):
+            r_ = MARCA_SUAVIZADO_EST // 2
+            desc = np.array([np.nanmedian(desc[max(0, i - r_):i + r_ + 1]) if not np.isnan(desc[i]) else np.nan
+                             for i in range(len(desc))])
         # sin acercarse a menos de VECINO_MIN_CM del carril de al lado en el sentido del desplazamiento (Eje81D_M0b se
         # echaba 1,4 m encima del M1b, que va sobre el hueco entre calzadas); antes de las rampas, para que queden suaves
         Pst = np.array([[np.interp(s_, acum, P[:, 0]), np.interp(s_, acum, P[:, 1])] for s_ in ss])
@@ -199,7 +270,13 @@ def ajustar(doc, muestras=None, notas=None):
 
         def calcular(curvas):
             sh_, dz_, nos_ = [], [], 0
-            for (_, fila), c_ in zip(mp['est'], cv if curvas else [0.0] * len(cv)):
+            for (_, fila), c_, e_ in zip(mp['est'], cv if curvas else [0.0] * len(cv), desc):
+                if not np.isnan(e_):
+                    # mandan las lineas pintadas del mapa: centrado entre ellas, cota del suelo en esa posicion
+                    kk = int(round((e_ + lat_max) / paso))
+                    b_ = fila[kk] if 0 <= kk < len(fila) else None
+                    sh_.append(e_ if abs(e_) >= 4.0 else 0.0); dz_.append(0.0 if b_ is None else float(b_))
+                    continue
                 a_, b_, sin_ = _estacion(fila, paso, lat_max, c_)
                 sh_.append(a_); dz_.append(0.0 if b_ is None else float(b_)); nos_ += sin_
             sh_ = _suavizar(sh_, 3)
@@ -227,6 +304,7 @@ def ajustar(doc, muestras=None, notas=None):
         res['ajustadas'] += 1; res['desplazadas'] += md >= 5.0; res['recotadas'] += mz > 0
         res['max_despl_cm'] = max(res['max_despl_cm'], md); res['max_cota_cm'] = max(res['max_cota_cm'], mz)
         res['sin_suelo'] += nos
+        res['con_marcas'] = res.get('con_marcas', 0) + int(np.sum(~np.isnan(desc)))
         if md >= 30.0 or mz >= 15.0:
             res['detalle'].append((p['id'], round(md), round(mz)))
             if notas is not None:
