@@ -132,5 +132,15 @@ private:
 	FVector TraceFocus = FVector::ZeroVector;
 	float TraceRadiusCm = 0.f;
 	void LogTrace();
+	/** -TrafficPerf="x,y,z,pitch,yaw;..." [-TrafficPerfStart=20 -TrafficPerfSalir]: en cada vista espera 6 s, mide 8 s
+	 *  (linea PERF: fps, tiempos de juego, render y GPU) y saca una captura. */
+	FTimerHandle PerfTimer;
+	TArray<FTransform> PerfViews;
+	TArray<double> PerfFrameMs;
+	FVector4 PerfSums = FVector4(0.0, 0.0, 0.0, 0.0);
+	int32 PerfIndex = 0;
+	double PerfViewStart = -1.0;
+	double PerfLast = 0.0;
+	void PerfTick();
 	FString DescribeCarsAround(const FVector& Focus, float RadiusCm) const;
 };

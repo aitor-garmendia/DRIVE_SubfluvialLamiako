@@ -1,5 +1,8 @@
 #include "Circuit/TrafficCircuitPopulator.h"
 #include "Engine/OverlapResult.h"
+#include "DynamicRHI.h"
+#include "RenderTimer.h"
+#include "HAL/PlatformMemory.h"
 
 #include "EngineUtils.h"
 #include "Engine/World.h"
@@ -134,6 +137,27 @@ void ATrafficCircuitPopulator::BeginPlay()
 		}
 	}
 
+	FString Perf;
+	if (FParse::Value(Cmd, TEXT("TrafficPerf="), Perf, false))
+	{
+		Perf.TrimQuotesInline();
+		TArray<FString> Items;
+		Perf.ParseIntoArray(Items, TEXT(";"));
+		for (const FString& It : Items)
+		{
+			TArray<FString> V;
+			It.ParseIntoArray(V, TEXT(","));
+			if (V.Num() >= 5)
+			{
+				PerfViews.Add(FTransform(FRotator(FCString::Atof(*V[3]), FCString::Atof(*V[4]), 0.f),
+					FVector(FCString::Atof(*V[0]), FCString::Atof(*V[1]), FCString::Atof(*V[2]))));
+			}
+		}
+		float StartAt = 20.f;
+		FParse::Value(Cmd, TEXT("TrafficPerfStart="), StartAt);
+		GetWorldTimerManager().SetTimer(PerfTimer, this, &ATrafficCircuitPopulator::PerfTick, StartAt, false);
+	}
+
 	FString Trace;
 	if (FParse::Value(Cmd, TEXT("TrafficTraza="), Trace, false))
 	{
@@ -209,6 +233,80 @@ void ATrafficCircuitPopulator::TakeVideoFrame()
 	PC->ConsoleCommand(TEXT("HighResShot 1"));
 	UE_LOG(LogTrafficPopulator, Display, TEXT("VIDEO %d t=%.2f%s"), VideoFrame, W->GetTimeSeconds(), *DescribeCarsAround(VideoFocus, VideoFocusRadiusCm));
 	++VideoFrame;
+}
+
+void ATrafficCircuitPopulator::PerfTick()
+{
+	UWorld* W = GetWorld();
+	APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+	if (!PC)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	constexpr double SettleSec = 6.0;
+	constexpr double MeasureSec = 8.0;
+	if (!PerfViews.IsValidIndex(PerfIndex) && PerfViewStart > -1.5)
+	{
+		UE_LOG(LogTrafficPopulator, Display, TEXT("PERF fin"));
+		if (FParse::Param(FCommandLine::Get(), TEXT("TrafficPerfSalir")) && GEngine)
+		{
+			GEngine->Exec(W, TEXT("quit"));
+		}
+		return;
+	}
+	if (PerfViewStart < 0.0 && PerfViewStart > -1.5)
+	{
+		const FTransform& V = PerfViews[PerfIndex];
+		if (APawn* Pawn = PC->GetPawn())
+		{
+			Pawn->SetActorLocation(V.GetLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		PC->SetControlRotation(V.Rotator());
+		PerfViewStart = Now;
+		PerfFrameMs.Reset();
+		PerfSums = FVector4(0.0, 0.0, 0.0, 0.0);
+	}
+	else if (PerfViewStart >= 0.0 && Now - PerfViewStart >= SettleSec)
+	{
+		// Un fotograma por tick: tiempo real, hilo de juego, hilo de render y GPU.
+		PerfFrameMs.Add((Now - PerfLast) * 1000.0);
+		PerfSums.X += FPlatformTime::ToMilliseconds(GGameThreadTime);
+		PerfSums.Y += FPlatformTime::ToMilliseconds(GRenderThreadTime);
+		PerfSums.Z += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+		if (Now - PerfViewStart >= SettleSec + MeasureSec)
+		{
+			PerfFrameMs.Sort();
+			double Sum = 0.0;
+			for (const double Ms : PerfFrameMs)
+			{
+				Sum += Ms;
+			}
+			const int32 N = FMath::Max(1, PerfFrameMs.Num());
+			int32 Active = 0, Near = 0;
+			for (TActorIterator<ATrafficCar> It(W); It; ++It)
+			{
+				if (It->IsPoolActive())
+				{
+					++Active;
+					Near += FVector::Dist2D(It->GetActorLocation(), PerfViews[PerfIndex].GetLocation()) < 30000.f ? 1 : 0;
+				}
+			}
+			const FPlatformMemoryStats M = FPlatformMemory::GetStats();
+			UE_LOG(LogTrafficPopulator, Display, TEXT("PERF vista=%d fps=%.1f ms=%.2f p99=%.2f juego=%.2f render=%.2f gpu=%.2f coches=%d cerca=%d memGB=%.1f t=%.0f"),
+				PerfIndex, 1000.0 * N / FMath::Max(1.0, Sum), Sum / N, PerfFrameMs.Num() ? PerfFrameMs[FMath::Min(N - 1, (int32)(0.99 * N))] : 0.0,
+				PerfSums.X / N, PerfSums.Y / N, PerfSums.Z / N, Active, Near, M.UsedVirtual / 1073741824.0, W->GetTimeSeconds());
+			PC->ConsoleCommand(TEXT("HighResShot 1"));
+			++PerfIndex;
+			PerfViewStart = -2.0 - Now;	// dejar que se escriba la captura antes de moverse
+		}
+	}
+	if (PerfViewStart < -1.5 && Now + PerfViewStart + 2.0 > 2.0)
+	{
+		PerfViewStart = -1.0;
+	}
+	PerfLast = Now;
+	GetWorldTimerManager().SetTimerForNextTick(this, &ATrafficCircuitPopulator::PerfTick);
 }
 
 void ATrafficCircuitPopulator::LogTrace()

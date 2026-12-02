@@ -39,7 +39,9 @@ public class DRIVE_TrafficRuntime : ModuleRules
             "ImageWrapper",
             "Json",
             "AssetRegistry",
-            "AudioMixer"
+            "AudioMixer",
+            "RenderCore",
+            "RHI"
         });
     }
 }
