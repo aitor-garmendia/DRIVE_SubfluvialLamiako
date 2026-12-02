@@ -453,6 +453,29 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 		{
 			continue;
 		}
+		// Coches que se caen al vacio (mas de 15 m/s hacia abajo o velocidad absurda): solo diagnostico, con el ultimo
+		// sitio donde iban bien. No estan parados ni volcados, asi que lo de abajo no los ve y siguen contando en su anillo.
+		{
+			const FVector Vel = Car->GetVelocity();
+			if (Vel.ContainsNaN() || Vel.Z < -1500.f || Vel.SizeSquared() > FMath::Square(8000.f))
+			{
+				if (!FallenCars.Contains(Car))
+				{
+					FallenCars.Add(Car);
+					const FVector* Last = LastGoodLocation.Find(Car);
+					UE_LOG(LogTrafficPopulator, Display, TEXT("CAIDO %s carril=%s ultimo=(%.0f,%.0f,%.0f) ahora=(%.0f,%.0f,%.0f)"),
+						*GetNameSafe(Car).Replace(TEXT("BP_TrafficCar_"), TEXT("")), *GetNameSafe(Car->SplineActor),
+						Last ? Last->X : 0.0, Last ? Last->Y : 0.0, Last ? Last->Z : 0.0,
+						Car->GetActorLocation().X, Car->GetActorLocation().Y, Car->GetActorLocation().Z);
+				}
+			}
+			else if (FMath::Abs(Vel.Z) < 300.f)
+			{
+				FallenCars.Remove(Car);
+				LastGoodLocation.Add(Car, Car->GetActorLocation());
+			}
+		}
+
 		const FRotator R = Car->GetActorRotation();
 		const bool bFlipped = FMath::Abs(R.Roll) > 60.f || FMath::Abs(R.Pitch) > 60.f;
 		bool bOffRoute = false;

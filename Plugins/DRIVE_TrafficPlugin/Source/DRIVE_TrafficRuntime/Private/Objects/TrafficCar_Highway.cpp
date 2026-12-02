@@ -153,7 +153,7 @@ bool ATrafficCar::IsOnHighwayRules() const
 
 bool ATrafficCar::IsHighwayLaneAllowed(const ASplineRoad* Lane) const
 {
-	if (!Lane || !Lane->Spline || !Lane->VehicleList || Lane->bIsForcedMergeLane)
+	if (!Lane || !Lane->Spline || !Lane->VehicleList || Lane->bIsForcedMergeLane || !IsLaneAlongside(Lane))
 	{
 		return false;
 	}

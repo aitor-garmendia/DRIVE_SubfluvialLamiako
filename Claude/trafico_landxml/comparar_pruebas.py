@@ -37,3 +37,10 @@ for arg in sys.argv[1:]:
     print(f'{tag:9s} RED 3min={c(3, False):3d} 5min={c(5, False):3d}   (huecos del mapa: {c(3, True)} / {c(5, True)})  '
           f'cubierto={(fin - t0).total_seconds()/60:.1f}  t180 ent/sal/anillo: ' + ' '.join(st))
     print('          ' + ', '.join(f'{k}={v}' for k, v in peor.most_common(6)))
+    # coches que se caen al vacio (linea CAIDO del populator): no estan parados y no salen arriba. El Eje122D_M0 no tiene
+    # firme en el mapa de pruebas y se cuenta aparte.
+    cae = collections.Counter(P[int(i)]['id'] for a, i in re.findall(
+        r'\[(\S+?)\]\[\s*\d+\]LogTrafficPopulator: Display: CAIDO \S+ carril=SplineRoad_(\d+)', L)
+        if (t(a) - t0).total_seconds() <= 300 and int(i) < len(P))
+    vacio = cae.pop('Eje122D_M0', 0)
+    print(f'          caidas 5min={sum(cae.values())} (Eje122, sin firme: {vacio}): ' + ', '.join(f'{k}={v}' for k, v in cae.most_common(5)))

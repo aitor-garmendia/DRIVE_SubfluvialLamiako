@@ -82,6 +82,9 @@ private:
 	FTimerHandle DiagTimer;
 	FTimerHandle RecoverTimer;
 	TMap<TWeakObjectPtr<ATrafficCar>, float> BadSince;
+	/** Diagnostico de coches que se caen al vacio (CAIDO en el log): ultima posicion buena y los ya avisados. */
+	TMap<TWeakObjectPtr<ATrafficCar>, FVector> LastGoodLocation;
+	TSet<TWeakObjectPtr<ATrafficCar>> FallenCars;
 	int32 RecoveredCount = 0;
 	void RecoverCrashedCars();
 	FTimerHandle ShotTimer;

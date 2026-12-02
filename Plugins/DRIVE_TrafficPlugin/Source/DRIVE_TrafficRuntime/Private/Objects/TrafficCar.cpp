@@ -2019,17 +2019,28 @@ float ATrafficCar::CalculateSteeringInput(const ASplineRoad* SplineRoad)
 				NewSpline->GetSplineLength()
 			);
 
-		const FVector P_old_center = OldSpline->GetLocationAtDistanceAlongSpline(s_old, ESplineCoordinateSpace::World);
+		// Incorporacion: el carril que se deja puede acabarse a mitad de la maniobra: pasado su final se
+		// prolonga en linea recta. Recortado al final, el punto de mira quedaba a la altura del coche o detras y el
+		// volante giraba a tope: los coches se atravesaban justo despues de las incorporaciones (Eje70D_M4 y M5).
+		const FVector OldLoc = GetActorLocation();
+		const auto PointOnOrBeyond = [&OldLoc, bForcedMergeChange](const USplineComponent* Sp, float S, float SNow) -> FVector
+		{
+			const float Len = Sp->GetSplineLength();
+			const FVector End = Sp->GetLocationAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World);
+			const FVector Dir = Sp->GetDirectionAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World);
+			const float Past = SNow >= Len - 1.f ? FMath::Max(0.f, (float)FVector::DotProduct(OldLoc - End, Dir)) : 0.f;
+			const float Beyond = S + Past - Len;
+			return bForcedMergeChange && Beyond > 0.f && !Sp->IsClosedLoop()
+				? End + Dir * Beyond
+				: Sp->GetLocationAtDistanceAlongSpline(FMath::Clamp(S, 0.f, Len), ESplineCoordinateSpace::World);
+		};
+
+		const FVector P_old_center = PointOnOrBeyond(OldSpline, s_old, s_old);
 		const FVector P_new_center = NewSpline->GetLocationAtDistanceAlongSpline(s_new, ESplineCoordinateSpace::World);
 		P_center = FMath::Lerp(P_old_center, P_new_center, LaneChangeProgress);
 
-		const FVector P_old_look = OldSpline->GetLocationAtDistanceAlongSpline(
-			FMath::Clamp(s_old + Ld, 0.f, OldSpline->GetSplineLength()),
-			ESplineCoordinateSpace::World);
-
-		const FVector P_new_look = NewSpline->GetLocationAtDistanceAlongSpline(
-			FMath::Clamp(s_new + Ld, 0.f, NewSpline->GetSplineLength()),
-			ESplineCoordinateSpace::World);
+		const FVector P_old_look = PointOnOrBeyond(OldSpline, s_old + Ld, s_old);
+		const FVector P_new_look = PointOnOrBeyond(NewSpline, s_new + Ld, s_new_now);
 
 		P_look_center = FMath::Lerp(P_old_look, P_new_look, LaneChangeProgress);
 

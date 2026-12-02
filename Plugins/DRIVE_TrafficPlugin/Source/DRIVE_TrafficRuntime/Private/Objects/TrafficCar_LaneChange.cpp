@@ -687,6 +687,7 @@ bool ATrafficCar::CommitLaneChange(ASplineRoad* TargetLane, float S_Target)
 	CSV_SCOPED_TIMING_STAT(TrafficAI, CommitLaneChange);
 	if (!TargetLane || !TargetLane->VehicleList || !TargetLane->Spline) return false;
 	if (!SplineActor || !SplineActor->VehicleList || !SplineActor->Spline) return false;
+	if (!IsLaneAlongside(TargetLane)) return false;
 
 	ASplineRoad* FromLane = SplineActor;
 
@@ -1604,9 +1605,29 @@ bool ATrafficCar::ShouldYieldAtMerge(ASplineRoad* TargetLane, float& OutTargetS,
 	return false;
 }
 
+bool ATrafficCar::IsLaneAlongside(const ASplineRoad* Lane) const
+{
+	if (!Lane || !Lane->Spline)
+	{
+		return false;
+	}
+	// LeftParallel/RightParallel valen para todo el carril, pero el vecino puede empezar despues o haberse acabado ya:
+	// en Eje73D_M2b los coches se pasaban a un carril que empezaba 150 m mas adelante e iban campo a traves.
+	const FVector Loc = GetActorLocation();
+	const FVector OnLane = Lane->Spline->GetLocationAtDistanceAlongSpline(
+		GetCachedDistanceAlongSpline(Lane->Spline), ESplineCoordinateSpace::World);
+	return FVector::DistSquared2D(OnLane, Loc) <= FMath::Square(LaneChangeMaxLateralCm)
+		&& FMath::Abs(OnLane.Z - Loc.Z) <= 300.f;
+}
+
 bool ATrafficCar::IsLaneChangeCandidateAllowed(const ASplineRoad* Candidate) const
 {
 	if (!Candidate || !SplineActor)
+	{
+		return false;
+	}
+
+	if (!IsLaneAlongside(Candidate))
 	{
 		return false;
 	}

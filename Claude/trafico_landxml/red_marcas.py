@@ -30,6 +30,10 @@ RADIO_UNION_REL = 0.3         # ...o 0,3 veces el radio del anillo en las pequen
 RADIO_UNION_MIN_M = 6.0       # ...pero no menos de esto
 RETRO_CARRIL_M = (0.0, 4.0, 8.0, 12.0)   # la curva de union puede empezar (o acabar) esto antes en el carril
 RAMAL_ANG_DEG = 20.0          # carriles del mismo tipo que llegan al anillo a menos de esto: el mismo ramal
+DESDOBLE_S = 2.2             # s que dura el paso al carril que nace (43 m a 70 km/h)
+DESDOBLE_RESTO_M = 42.0       # lo que le queda al carril que nace (LARGO_DESPL_CM de ajuste_firme)
+INCORP_JUNTO_M = 40.0         # carril que se pierde: va al lado de su destino al menos esto
+INCORP_HUECO_M = 20.0         # y al destino le queda esto por delante donde se acaba el carril
 VECINO_TARDE_M = 15.0         # vecino que empieza mas tarde que esto: hasta ahi no hay cambio de carril hacia el
 
 
@@ -442,6 +446,7 @@ class RedMarcas(Red):
         self._vecinos_parciales()
         self._vecinos_que_acaban()
         self._reajustar_incorporaciones()
+        self._vecinos_lejanos()
         self._validar_referencias()
         self._stoplines()       # despues de validar: la linea de ceda se busca en la pieza que de verdad llega al anillo
 
@@ -509,6 +514,16 @@ class RedMarcas(Red):
             back = int(math.ceil(max(10.0, 5.0 * float(d[i])) / PASO)); j = i - back
             if j < 1:
                 continue
+            # El cambio de carril se reparte segun la velocidad: 5 m por metro de lado son 16 m a 70 km/h (R 35 m) y en
+            # Eje70D_M3 los coches se pasaban y se caian por el borde, a 1,6 m del centro (10-20 por prueba). Se toma del
+            # principio de p mientras siga siendo carril largo (por debajo, ajuste_firme lo trata como pieza corta y le
+            # mete un vaiven) y el resto de mas atras, donde el carril ya se va ensanchando.
+            largo = DESDOBLE_S * min(v.speed, p.speed) / 3.6
+            delante = int(max(0.0, min(largo - back * PASO, p.length() - DESDOBLE_RESTO_M)) / PASO)
+            back = max(back, min(int(math.ceil(largo / PASO)) - delante, i // 2)); j = i - back
+            if delante > 0:
+                self.notas.append(f"desdoble {p.id}: empieza {delante * PASO:.0f} m mas adelante")
+                p.pts = p.pts[delante:]; p.heads = p.heads[delante:]
             Va, Vb = self.cortar(v, j)
             c = self.enlace(Va.pts[-1], Va.heads[-1], p.pts[0], p.heads[0], f"E_{Va.id}_{p.id}", min(Va.speed, p.speed))
             Va.next_w[Va.next.index(Vb)] = 0.7
@@ -537,12 +552,55 @@ class RedMarcas(Red):
                 if best is None or clave < best[0]:
                     best = (clave, L)
             if best and best[1] is not t:
+                # El destino nuevo tiene que ir al lado de p. Eje73D_M2b acaba a la vez que su vecino Eje73D_M6 y se le
+                # daba Eje71D_M2, que empieza 10 m despues: los coches se pasaban a el a 150 m de su comienzo. Si t va al
+                # lado y el nuevo no, se queda t y p se acorta para que al final quede sitio donde meterse.
+                j_t = self._junto(p, t)
+                if len(j_t) * PASO >= INCORP_JUNTO_M and len(self._junto(p, best[1])) * PASO < INCORP_HUECO_M:
+                    A = np.array(t.pts); P = np.array(p.pts)
+                    resto = np.r_[np.cumsum(np.hypot(np.diff(A[:, 0]), np.diff(A[:, 1]))[::-1])[::-1], 0.0]
+                    cab = [k for k in j_t if resto[int(np.hypot(A[:, 0] - P[k, 0], A[:, 1] - P[k, 1]).argmin())] >= INCORP_HUECO_M]
+                    if cab and cab[-1] >= 10:
+                        k = cab[-1]
+                        self.notas.append(f"{p.id}: se queda con {t.id} y se acorta {(len(P) - 1 - k) * PASO:.0f} m")
+                        p.pts = p.pts[:k + 1]; p.heads = p.heads[:k + 1]
+                        p.role = 'merge'; p.open_end = False
+                        self._lado_de(p, t)
+                        continue
                 self.notas.append(f"{p.id}: se incorpora a {best[1].id} en vez de {t.id}")
                 for lr in ('left', 'right'):
                     if getattr(p, lr) is t:
                         setattr(p, lr, best[1])
                 p.merge_target = best[1]
             p.role = 'merge'; p.open_end = False
+
+    def _junto(self, p, q):
+        """Indices de los puntos de p con q al lado (menos de 5 m, misma cota), sin contar la proyeccion en las puntas."""
+        A = np.array(q.pts); out = []
+        for k, P in enumerate(p.pts):
+            d = np.hypot(A[:, 0] - P[0], A[:, 1] - P[1]); i = int(d.argmin())
+            if d[i] <= 5.0 and abs(A[i, 2] - P[2]) <= 1.5:
+                out.append(k)
+        return out
+
+    def _lado_de(self, p, t):
+        """Pone t como vecino de p en el lado que le toca."""
+        T = np.array(t.pts); i = int(np.hypot(T[:, 0] - p.p1[0], T[:, 1] - p.p1[1]).argmin())
+        h = p.heads[-1]; v = T[i, :2] - p.p1[:2]
+        izq = (-math.sin(h) * v[0] + math.cos(h) * v[1]) > 0
+        if izq:
+            p.left = t; p.right = None if p.right is t else p.right
+        else:
+            p.right = t; p.left = None if p.left is t else p.left
+
+    def _vecinos_lejanos(self):
+        """Vecino que ya no toca la pieza en ningun punto (quedo asi al partir o acortar): se quita."""
+        for p in self.piezas:
+            for lado in ('left', 'right'):
+                q = getattr(p, lado)
+                if q is not None and not p.closed and not q.closed and q is not p.merge_target and not self._junto(p, q):
+                    self.notas.append(f"vecino {lado} de {p.id}: {q.id} no llega a estar al lado, se quita")
+                    setattr(p, lado, None)
 
     def _vecinos_parciales(self):
         """El vecino (left/right) vale para toda la pieza, pero puede empezar mucho despues: Eje34D_M0 tenia a la

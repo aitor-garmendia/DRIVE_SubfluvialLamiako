@@ -1829,6 +1829,10 @@ private:
 	bool IsApproachingForcedMerge(float& OutDistToEnd, ASplineRoad*& OutTargetLane) const;
 	bool ShouldYieldAtMerge(ASplineRoad* TargetLane, float& OutTargetS, ATrafficCar*& OutBlockingCar) const;
 	bool IsLaneChangeCandidateAllowed(const ASplineRoad* Candidate) const;
+	/** El carril pasa ahora mismo junto al coche (un vecino puede no llegar a toda la longitud del carril propio). */
+	bool IsLaneAlongside(const ASplineRoad* Lane) const;
+	/** Distancia lateral maxima al carril destino para poder cambiarse a el. */
+	static constexpr float LaneChangeMaxLateralCm = 700.f;
 
 	// ===== Autovia (TrafficCar_Highway.cpp) =====
 	void UpdateHighwayLaneChange(float DeltaTime);
