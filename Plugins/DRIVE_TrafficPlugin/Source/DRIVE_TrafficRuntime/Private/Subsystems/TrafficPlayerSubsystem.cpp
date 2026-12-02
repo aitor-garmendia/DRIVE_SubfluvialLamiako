@@ -75,7 +75,11 @@ void UTrafficPlayerSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	// El coche de pruebas se crea cuando ya hay carriles y trafico (los escenarios montan a los 0,5 s).
-	if (!Mode.IsEmpty() && !bSpawnTried && RunTime > 2.f)
+	// Con carril pedido a mano, esperar a que exista: en mapas pesados el nivel de trafico entra varios segundos despues.
+	FString WantedLane;
+	const bool bWaitLane = !Mode.IsEmpty() && !bSpawnTried && RunTime > 2.f && RunTime < 60.f
+		&& FParse::Value(FCommandLine::Get(), TEXT("TrafficPlayerLane="), WantedLane) && !FindLaneByName(WantedLane);
+	if (!Mode.IsEmpty() && !bSpawnTried && RunTime > 2.f && !bWaitLane)
 	{
 		bSpawnTried = true;
 		if (Mode == TEXT("libre"))
