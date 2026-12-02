@@ -82,9 +82,13 @@ private:
 	FTimerHandle DiagTimer;
 	FTimerHandle RecoverTimer;
 	TMap<TWeakObjectPtr<ATrafficCar>, float> BadSince;
-	/** Diagnostico de coches que se caen al vacio (CAIDO en el log): ultima posicion buena y los ya avisados. */
+	/** Coches que se caen al vacio (CAIDO en el log): ultima posicion buena y desde cuando caen; RETIRADO al quitarlos. */
 	TMap<TWeakObjectPtr<ATrafficCar>, FVector> LastGoodLocation;
-	TSet<TWeakObjectPtr<ATrafficCar>> FallenCars;
+	TMap<TWeakObjectPtr<ATrafficCar>, float> FallenCars;
+	static constexpr float FallenAfterSec = 3.f;
+	static constexpr float FallenBelowLaneCm = 800.f;
+	/** Mueve el coche a un hueco libre de un carril normal elegido al azar. */
+	bool PlaceInFreeLane(ATrafficCar* Car, float* OutS = nullptr);
 	int32 RecoveredCount = 0;
 	void RecoverCrashedCars();
 	FTimerHandle ShotTimer;
@@ -122,4 +126,11 @@ private:
 	int32 VideoFrame = 0;
 	bool bVideoPlaced = false;
 	void TakeVideoFrame();
+
+	/** -TrafficTraza="x,y,radio" (cm): cada 0,2 s, al log (TRAZA) el estado de los coches de esa zona, sin capturas. */
+	FTimerHandle TraceTimer;
+	FVector TraceFocus = FVector::ZeroVector;
+	float TraceRadiusCm = 0.f;
+	void LogTrace();
+	FString DescribeCarsAround(const FVector& Focus, float RadiusCm) const;
 };

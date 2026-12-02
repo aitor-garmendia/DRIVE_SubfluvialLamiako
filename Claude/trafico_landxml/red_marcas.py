@@ -534,6 +534,22 @@ class RedMarcas(Red):
         """Carril que se pierde: rol 'merge' aunque haya nacido como desdoble ('aux' de _desdobles lo pisaba y el plugin
         lo trataba como final de carril: Eje70D_M3, 11 coches siguiendo recto en 5 min). Y el destino, en la pieza que
         de verdad tiene al lado al final (tras partir piezas podia quedar en un trozo que acaba justo ahi)."""
+        # Carril que se aparta de su "destino" (doble linea continua entre los dos): no se incorpora, es una salida que
+        # sigue fuera de lo dibujado (Eje70D_M6: 3,6 m de M5 al empezar y 5,9 al acabar).
+        for p in self.piezas:
+            t = p.merge_target
+            if t is None or p.next or p.closed or not getattr(p, 'marcas', False):
+                continue
+            T = np.array(t.pts)[:, :2]
+            d0, d1 = (float(np.hypot(*(T - q[:2]).T).min()) for q in (p.p0, p.p1))
+            if d1 > 4.8 and d1 - d0 > 1.5:
+                self.notas.append(f"{p.id}: se aparta de {t.id} ({d0:.1f} -> {d1:.1f} m), es una salida")
+                p.merge_target = None; p.role = 'exit'; p.open_end = True
+                for lr in ('left', 'right'):
+                    if getattr(p, lr) is t:
+                        setattr(p, lr, None)
+                    if getattr(t, lr) is p:
+                        setattr(t, lr, None)
         for p in self.piezas:
             t = p.merge_target
             if t is None and not p.next and not p.closed and p.role == 'aux':

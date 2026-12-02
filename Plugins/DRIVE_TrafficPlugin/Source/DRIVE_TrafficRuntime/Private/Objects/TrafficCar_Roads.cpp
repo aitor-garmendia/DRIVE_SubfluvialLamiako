@@ -372,6 +372,15 @@ bool ATrafficCar::TryTransitionToNextRoad()
 		return false;
 	}
 
+	// El carril se acaba a mitad de un cambio: si ya esta mas en el carril nuevo que en el viejo, se da por hecho y sigue
+	// por el nuevo (antes volvia siempre a la continuacion del viejo).
+	if (LaneChangeState == ELaneChangeState::Changing && PendingTargetLane && PendingTargetLane->VehicleList &&
+		!SplineActor->bIsForcedMergeLane && LaneChangeProgress >= 0.6f)
+	{
+		FinalizeLaneChange();
+		return false;
+	}
+
 	ASplineRoad* TargetRoad = nullptr;
 	if (PlannedNextRoad && PlannedNextRoad->Spline && PlannedNextRoad->VehicleList)
 	{

@@ -23,8 +23,13 @@ for arg in sys.argv[1:]:
     if not m:
         print(tag, 'sin marca de tiempo'); continue
     t0 = t(m.group(1)) - D.timedelta(seconds=60)
-    ev = [(t(a), int(b), en_hueco(float(x), float(y))) for a, b, x, y in re.findall(
-        r'\[(\S+?)\]\[\s*\d+\]LogTrafficPopulator: Display: PARADO_FUERA \S+ carril=SplineRoad_(\d+) .*?pos=\((-?[\d.]+),(-?[\d.]+)\)', L)]
+    # Los 'empotrados' (tipo=empotrado, o RECUPERADO (empotrado...) detras) se cuentan aparte: antes del detector no se
+    # veian y sin separarlos no se puede comparar con las pruebas de antes.
+    emp = {(a, c) for a, c in re.findall(r'\[(\S+?)\]\[\s*\d+\]LogTrafficPopulator: Display: RECUPERADO BP_TrafficCar_(\S+) \(empotrado', L)}
+    nemp = sum(1 for a, _ in emp if (t(a) - t0).total_seconds() <= 300)
+    ev = [(t(a), int(b), en_hueco(float(x), float(y))) for a, c, b, x, y in re.findall(
+        r'\[(\S+?)\]\[\s*\d+\]LogTrafficPopulator: Display: PARADO_FUERA (\S+) carril=SplineRoad_(\d+) .*?pos=\((-?[\d.]+),(-?[\d.]+)\)', L)
+        if not any(x[1] == c and abs((t(x[0]) - t(a)).total_seconds()) < 0.1 for x in emp)]
     fin = max([e for e, _, _ in ev], default=t0)
 
     def c(mins, hueco=None):
@@ -35,7 +40,7 @@ for arg in sys.argv[1:]:
         st.append(g[2:] + '=' + ('/'.join(x[0]) if x else '-'))
     peor = collections.Counter(P[i]['id'] for e, i, h in ev if (e - t0).total_seconds() <= 180 and i < len(P) and not h)
     print(f'{tag:9s} RED 3min={c(3, False):3d} 5min={c(5, False):3d}   (huecos del mapa: {c(3, True)} / {c(5, True)})  '
-          f'cubierto={(fin - t0).total_seconds()/60:.1f}  t180 ent/sal/anillo: ' + ' '.join(st))
+          f'empotrados 5min={nemp}  cubierto={(fin - t0).total_seconds()/60:.1f}  t180 ent/sal/anillo: ' + ' '.join(st))
     print('          ' + ', '.join(f'{k}={v}' for k, v in peor.most_common(6)))
     # coches que se caen al vacio (linea CAIDO del populator): no estan parados y no salen arriba. El Eje122D_M0 no tiene
     # firme en el mapa de pruebas y se cuenta aparte.

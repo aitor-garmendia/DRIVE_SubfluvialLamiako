@@ -750,6 +750,10 @@ void ATrafficCar::Tick(float DeltaTime)
 	// obstaculo, fin de carril). Con el perfil de carretera (minimo ~45 km/h) los coches entraban en las glorietas
 	// y en las curvas cerradas sin frenar.
 	min_cmps = FMath::Min3(min_cmps, final_safe_cmps, end_cmps);
+	// Ni a ir mas despacio para meterse detras del que va a la par: con el minimo de 45 km/h, si la autovia iba a 45 el
+	// coche no se quedaba atras nunca y llegaba al final sin hueco.
+	const float merge_cap_cmps = ComputeHighwayMergeCapCmps();
+	min_cmps = FMath::Min(min_cmps, merge_cap_cmps);
 
 	float raw_target_cmps = 0.f;
 
@@ -907,7 +911,7 @@ void ATrafficCar::Tick(float DeltaTime)
 
 	// Autovia: no adelantar por la derecha (art. 82 RGC) y dejar hueco a quien senaliza hacia mi carril.
 	raw_target_cmps = FMath::Min(raw_target_cmps, ComputeHighwayNeighborCapCmps());
-	raw_target_cmps = FMath::Min(raw_target_cmps, ComputeHighwayMergeCapCmps());
+	raw_target_cmps = FMath::Min(raw_target_cmps, merge_cap_cmps);
 
 	float desired_target_cmps = FMath::Clamp(raw_target_cmps, min_cmps, free_cmps);
 	const float curr_cmps = MoveComp ? GetForwardSpeedCmps() : 0.f;
@@ -2019,28 +2023,60 @@ float ATrafficCar::CalculateSteeringInput(const ASplineRoad* SplineRoad)
 				NewSpline->GetSplineLength()
 			);
 
-		// Incorporacion: el carril que se deja puede acabarse a mitad de la maniobra: pasado su final se
-		// prolonga en linea recta. Recortado al final, el punto de mira quedaba a la altura del coche o detras y el
-		// volante giraba a tope: los coches se atravesaban justo despues de las incorporaciones (Eje70D_M4 y M5).
+		// Un carril puede acabarse a mitad de la maniobra: pasado su final se mira en el carril que lo continua (el que
+		// sale mas recto) y, si no lo hay (incorporacion), en la prolongacion recta. Recortado al final, el punto de mira
+		// quedaba a la altura del coche o detras: frenazo y volante a tope. Los coches se atravesaban tras las
+		// incorporaciones (Eje70D_M4 y M5) o acababan contra la mediana (cambio de Eje70D_M1 a M0 al final del tramo).
 		const FVector OldLoc = GetActorLocation();
-		const auto PointOnOrBeyond = [&OldLoc, bForcedMergeChange](const USplineComponent* Sp, float S, float SNow) -> FVector
+		const auto PointOnOrBeyond = [&OldLoc, bForcedMergeChange](const ASplineRoad* Road, float S, float SNow) -> FVector
 		{
+			const USplineComponent* Sp = Road->Spline;
 			const float Len = Sp->GetSplineLength();
 			const FVector End = Sp->GetLocationAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World);
 			const FVector Dir = Sp->GetDirectionAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World);
 			const float Past = SNow >= Len - 1.f ? FMath::Max(0.f, (float)FVector::DotProduct(OldLoc - End, Dir)) : 0.f;
 			const float Beyond = S + Past - Len;
+			if (Beyond > 0.f && !Sp->IsClosedLoop())
+			{
+				const USplineComponent* Best = nullptr;
+				float BestDot = 0.8f;
+				for (const ASplineRoad* Next : Road->NextRoads)
+				{
+					if (!Next || !Next->Spline || Next->Spline->IsClosedLoop()
+						|| FVector::DistSquared(Next->Spline->GetLocationAtDistanceAlongSpline(0.f, ESplineCoordinateSpace::World), End) > FMath::Square(300.f))
+					{
+						continue;
+					}
+					// La direccion un poco mas adelante: todas las salidas de un carril arrancan casi iguales.
+					const FVector P = Next->Spline->GetLocationAtDistanceAlongSpline(
+						FMath::Min(1500.f, Next->Spline->GetSplineLength()), ESplineCoordinateSpace::World);
+					const float Dot = FVector::DotProduct((P - End).GetSafeNormal(), Dir);
+					if (Dot > BestDot)
+					{
+						BestDot = Dot;
+						Best = Next->Spline;
+					}
+				}
+				if (Best && Beyond <= Best->GetSplineLength())
+				{
+					return Best->GetLocationAtDistanceAlongSpline(Beyond, ESplineCoordinateSpace::World);
+				}
+				if (Best)
+				{
+					return End + Dir * Beyond;
+				}
+			}
 			return bForcedMergeChange && Beyond > 0.f && !Sp->IsClosedLoop()
 				? End + Dir * Beyond
 				: Sp->GetLocationAtDistanceAlongSpline(FMath::Clamp(S, 0.f, Len), ESplineCoordinateSpace::World);
 		};
 
-		const FVector P_old_center = PointOnOrBeyond(OldSpline, s_old, s_old);
+		const FVector P_old_center = PointOnOrBeyond(PreviousSpline, s_old, s_old);
 		const FVector P_new_center = NewSpline->GetLocationAtDistanceAlongSpline(s_new, ESplineCoordinateSpace::World);
 		P_center = FMath::Lerp(P_old_center, P_new_center, LaneChangeProgress);
 
-		const FVector P_old_look = PointOnOrBeyond(OldSpline, s_old + Ld, s_old);
-		const FVector P_new_look = PointOnOrBeyond(NewSpline, s_new + Ld, s_new_now);
+		const FVector P_old_look = PointOnOrBeyond(PreviousSpline, s_old + Ld, s_old);
+		const FVector P_new_look = PointOnOrBeyond(PendingTargetLane, s_new + Ld, s_new_now);
 
 		P_look_center = FMath::Lerp(P_old_look, P_new_look, LaneChangeProgress);
 
@@ -2402,10 +2438,15 @@ float ATrafficCar::ComputeEndOfLaneSpeed_Cmps(const ASplineRoad* SplineRoad) con
 
 	if (bForcedMergeLane)
 	{
-		if (dist_to_end > 350.f)
+		// Ya metiendose en el carril de al lado: no frena en medio de la maniobra.
+		if (LaneChangeState == ELaneChangeState::Changing)
 		{
 			return FreeSpeedCmps;
 		}
+		// Sin hueco todavia: frenar a tiempo para quedarse esperando al final del carril. Antes solo frenaba en los
+		// ultimos 3,5 m: los coches del Eje70D_M5 llegaban a 45-60 km/h, se pasaban y quedaban cruzados en la autovia.
+		return FMath::Min(FreeSpeedCmps,
+			FMath::Sqrt(2.f * MergeEndDecelCmps2 * FMath::Max(0.f, dist_to_end - MergeEndStopMarginCm)));
 	}
 
 	if (SplineRoad->bOpenEnd && !HasUsableNextRoad())

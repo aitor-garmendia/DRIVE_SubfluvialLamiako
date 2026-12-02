@@ -747,6 +747,10 @@ public:
 	UPROPERTY(EditAnywhere, Category="AI|Stop")
 	float StopMarginCm = 800.f;
 
+	/** Carril que se pierde: frenada (cm/s2) para parar al final si no hay hueco, y lo que deja libre hasta el final. */
+	static constexpr float MergeEndDecelCmps2 = 400.f;
+	static constexpr float MergeEndStopMarginCm = 300.f;
+
 	UPROPERTY(EditAnywhere, Category="AI|Stop")
 	float StopHaltCm = 150.f;
 

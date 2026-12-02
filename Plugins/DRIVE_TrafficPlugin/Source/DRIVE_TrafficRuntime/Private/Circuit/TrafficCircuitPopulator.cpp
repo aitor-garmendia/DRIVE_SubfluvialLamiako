@@ -1,4 +1,5 @@
 #include "Circuit/TrafficCircuitPopulator.h"
+#include "Engine/OverlapResult.h"
 
 #include "EngineUtils.h"
 #include "Engine/World.h"
@@ -133,6 +134,20 @@ void ATrafficCircuitPopulator::BeginPlay()
 		}
 	}
 
+	FString Trace;
+	if (FParse::Value(Cmd, TEXT("TrafficTraza="), Trace, false))
+	{
+		Trace.TrimQuotesInline();
+		TArray<FString> V;
+		Trace.ParseIntoArray(V, TEXT(","));
+		if (V.Num() >= 3)
+		{
+			TraceFocus = FVector(FCString::Atof(*V[0]), FCString::Atof(*V[1]), 0.f);
+			TraceRadiusCm = FCString::Atof(*V[2]);
+			GetWorldTimerManager().SetTimer(TraceTimer, this, &ATrafficCircuitPopulator::LogTrace, 0.2f, true, 5.f);
+		}
+	}
+
 	FString Video;
 	if (FParse::Value(Cmd, TEXT("TrafficVideo="), Video, false))
 	{
@@ -192,11 +207,27 @@ void ATrafficCircuitPopulator::TakeVideoFrame()
 		return;
 	}
 	PC->ConsoleCommand(TEXT("HighResShot 1"));
+	UE_LOG(LogTrafficPopulator, Display, TEXT("VIDEO %d t=%.2f%s"), VideoFrame, W->GetTimeSeconds(), *DescribeCarsAround(VideoFocus, VideoFocusRadiusCm));
+	++VideoFrame;
+}
+
+void ATrafficCircuitPopulator::LogTrace()
+{
+	UWorld* W = GetWorld();
+	const FString Cars = W ? DescribeCarsAround(TraceFocus, TraceRadiusCm) : FString();
+	if (!Cars.IsEmpty())
+	{
+		UE_LOG(LogTrafficPopulator, Display, TEXT("TRAZA t=%.2f%s"), W->GetTimeSeconds(), *Cars);
+	}
+}
+
+FString ATrafficCircuitPopulator::DescribeCarsAround(const FVector& Focus, float RadiusCm) const
+{
 	FString Cars;
-	for (TActorIterator<ATrafficCar> It(W); It; ++It)
+	for (TActorIterator<ATrafficCar> It(GetWorld()); It; ++It)
 	{
 		const ATrafficCar* C = *It;
-		if (!C || !C->IsPoolActive() || FVector::Dist2D(C->GetActorLocation(), VideoFocus) > VideoFocusRadiusCm)
+		if (!C || !C->IsPoolActive() || FVector::Dist2D(C->GetActorLocation(), Focus) > RadiusCm)
 		{
 			continue;
 		}
@@ -210,15 +241,15 @@ void ATrafficCircuitPopulator::TakeVideoFrame()
 			LaneYaw = Sp->GetDirectionAtSplineInputKey(Key, ESplineCoordinateSpace::World).Rotation().Yaw;
 		}
 		const FTrafficCarDiagnostics& D = C->GetDiagnostics();
-		Cars += FString::Printf(TEXT(" | %s %s s=%.1f lat=%.2f yaw=%.0f/%.0f kmh=%.1f obj=%.1f sensor=%s@%.0f lider=%.0f pedal=%d freno=%.2f lc=%d evita=%d obst=%.0f cruce=%d xt=%.0f off=%.0f"),
+		Cars += FString::Printf(TEXT(" | %s %s s=%.1f lat=%.2f yaw=%.0f/%.0f kmh=%.1f obj=%.1f sensor=%s@%.0f lider=%.0f pedal=%d freno=%.2f lc=%d evita=%d obst=%.0f cruce=%d xt=%.0f off=%.0f fin=%.0f sigue=%.0f pos=(%.0f,%.0f,%.0f)"),
 			*GetNameSafe(C).Replace(TEXT("BP_TrafficCar_"), TEXT("")), *GetNameSafe(C->SplineActor), S / 100.f, Lat / 100.f,
 			C->GetActorRotation().Yaw, LaneYaw, C->GetForwardSpeedKmh(), D.TargetKmh, *D.SensorBlocker,
 			D.SensorGapCm < 1.0e6f ? D.SensorGapCm : -1.f, D.bHasLeader ? D.LeaderGapCm : -1.f, (int32)D.PedalPath, D.BrakeOut,
 			(int32)C->LaneChangeState, C->bMandatoryObstacleAvoidance ? 1 : 0, D.ObstacleKmh, (int32)C->IntersectionDriveState,
-			C->LastCrossTrackCm, C->LaneCenterOffsetCm);
+			C->LastCrossTrackCm, C->LaneCenterOffsetCm, D.EndOfLaneKmh, D.FollowKmh,
+			C->GetActorLocation().X, C->GetActorLocation().Y, C->GetActorLocation().Z);
 	}
-	UE_LOG(LogTrafficPopulator, Display, TEXT("VIDEO %d t=%.2f%s"), VideoFrame, W->GetTimeSeconds(), *Cars);
-	++VideoFrame;
+	return Cars;
 }
 
 void ATrafficCircuitPopulator::TakeNextShot()
@@ -453,15 +484,26 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 		{
 			continue;
 		}
-		// Coches que se caen al vacio (mas de 15 m/s hacia abajo o velocidad absurda): solo diagnostico, con el ultimo
-		// sitio donde iban bien. No estan parados ni volcados, asi que lo de abajo no los ve y siguen contando en su anillo.
+		// Coches que se caen al vacio (mas de 15 m/s hacia abajo o velocidad absurda) o que han quedado muy por debajo de
+		// su carril. No estan parados ni volcados, asi que lo de abajo no los ve: seguian cayendo toda la partida y
+		// contando en su anillo. Se retiran a los FallenAfterSec.
+		bool bFallen = false;
 		{
 			const FVector Vel = Car->GetVelocity();
-			if (Vel.ContainsNaN() || Vel.Z < -1500.f || Vel.SizeSquared() > FMath::Square(8000.f))
+			bool bBelowLane = false;
+			if (Car->SplineActor && Car->SplineActor->Spline && !Car->IsKinematicLOD())
 			{
+				const FVector Loc = Car->GetActorLocation();
+				const USplineComponent* Sp = Car->SplineActor->Spline;
+				const FVector OnLane = Sp->GetLocationAtSplineInputKey(Sp->FindInputKeyClosestToWorldLocation(Loc), ESplineCoordinateSpace::World);
+				bBelowLane = Loc.Z < OnLane.Z - FallenBelowLaneCm;
+			}
+			if (Vel.ContainsNaN() || Vel.Z < -1500.f || Vel.SizeSquared() > FMath::Square(8000.f) || bBelowLane)
+			{
+				bFallen = true;
 				if (!FallenCars.Contains(Car))
 				{
-					FallenCars.Add(Car);
+					FallenCars.Add(Car, Now);
 					const FVector* Last = LastGoodLocation.Find(Car);
 					UE_LOG(LogTrafficPopulator, Display, TEXT("CAIDO %s carril=%s ultimo=(%.0f,%.0f,%.0f) ahora=(%.0f,%.0f,%.0f)"),
 						*GetNameSafe(Car).Replace(TEXT("BP_TrafficCar_"), TEXT("")), *GetNameSafe(Car->SplineActor),
@@ -475,11 +517,38 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 				LastGoodLocation.Add(Car, Car->GetActorLocation());
 			}
 		}
+		if (bFallen)
+		{
+			const float* FallenSince = FallenCars.Find(Car);
+			if (FallenSince && Now - *FallenSince >= FallenAfterSec)
+			{
+				const FString From = GetNameSafe(Car->SplineActor);
+				BadSince.Remove(Car);
+				FallenCars.Remove(Car);
+				LastGoodLocation.Remove(Car);
+				// Red abierta: al pool y vuelve a salir por una entrada (no aparece de golpe en medio de la via). Circuito
+				// cerrado: no hay entradas, se repone en otro carril para no perder coches.
+				const bool bPlaced = Sources.Num() == 0 && PlaceInFreeLane(Car);
+				if (!bPlaced)
+				{
+					Car->DeactivateToPool();
+				}
+				++RecoveredCount;
+				UE_LOG(LogTrafficPopulator, Display, TEXT("RETIRADO %s (caido en %s) -> %s [total %d]"),
+					*Car->GetName(), *From, bPlaced ? *GetNameSafe(Car->SplineActor) : TEXT("pool"), RecoveredCount);
+			}
+			continue;
+		}
 
 		const FRotator R = Car->GetActorRotation();
 		const bool bFlipped = FMath::Abs(R.Roll) > 60.f || FMath::Abs(R.Pitch) > 60.f;
 		bool bOffRoute = false;
 		bool bTwisted = false;
+		// Quiere avanzar y nadie le corta el paso, pero no se mueve: esta empotrado (p. ej. contra la mediana). Va casi
+		// en su carril y derecho, asi que lo demas no lo ve, y bloqueaba la via toda la partida (Eje70D_M0b, 374 s).
+		const FTrafficCarDiagnostics& StuckDiag = Car->GetDiagnostics();
+		const bool bStuck = !Car->IsKinematicLOD() && FMath::Abs(Car->GetForwardSpeedKmh()) < 1.f && StuckDiag.TargetKmh > 15.f
+			&& StuckDiag.SensorBlocker.IsEmpty() && !StuckDiag.bEmergencyState;
 		if (!bFlipped && Car->SplineActor && Car->SplineActor->Spline && Car->GetForwardSpeedKmh() < 2.f)
 		{
 			const FVector Loc = Car->GetActorLocation();
@@ -491,7 +560,7 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 			const FVector LaneDir = Car->SplineActor->Spline->GetDirectionAtSplineInputKey(Key, ESplineCoordinateSpace::World).GetSafeNormal2D();
 			bTwisted = FVector::DotProduct(LaneDir, Car->GetActorForwardVector().GetSafeNormal2D()) < 0.7f;
 		}
-		if (!bFlipped && !bOffRoute && !bTwisted)
+		if (!bFlipped && !bOffRoute && !bTwisted && !bStuck)
 		{
 			BadSince.Remove(Car);
 			continue;
@@ -502,7 +571,7 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 			BadSince.Add(Car, Now);
 			continue;
 		}
-		if (Now - *Since < (bTwisted && !bFlipped && !bOffRoute ? 2.f * RecoverAfterSec : RecoverAfterSec))
+		if (Now - *Since < ((bTwisted || bStuck) && !bFlipped && !bOffRoute ? 2.f * RecoverAfterSec : RecoverAfterSec))
 		{
 			continue;
 		}
@@ -535,51 +604,90 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 				Lateral = FVector::Dist2D(Sp->GetLocationAtSplineInputKey(Key, ESplineCoordinateSpace::World), Car->GetActorLocation());
 				LaneYaw = Sp->GetDirectionAtSplineInputKey(Key, ESplineCoordinateSpace::World).Rotation().Yaw;
 			}
+			// Contra que esta empotrado: lo que toca la caja del coche (algo agrandada y sin el suelo de debajo).
+			FString Touching;
+			{
+				const FBox Box = Car->CalculateComponentsBoundingBoxInLocalSpace(false);
+				const FVector Ext = Box.GetExtent();
+				FCollisionQueryParams Params(FName(TEXT("TrafficStuck")), false, Car);
+				TArray<FOverlapResult> Hits;
+				W->OverlapMultiByChannel(Hits,
+					Car->GetActorTransform().TransformPosition(FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Min.Z + 25.f + 0.5f * Ext.Z)),
+					Car->GetActorQuat(), ECC_Vehicle,
+					FCollisionShape::MakeBox(FVector(Ext.X + 40.f, Ext.Y + 40.f, 0.5f * Ext.Z)), Params);
+				for (const FOverlapResult& H : Hits)
+				{
+					if (H.bBlockingHit && H.GetActor())
+					{
+						Touching += FString::Printf(TEXT(" %s.%s"), *GetNameSafe(H.GetActor()), *GetNameSafe(H.GetComponent()));
+#if WITH_EDITOR
+						Touching += FString::Printf(TEXT("(%s)"), *H.GetActor()->GetActorLabel());
+#endif
+					}
+				}
+			}
 			const FTrafficCarDiagnostics& D = Car->GetDiagnostics();
-			UE_LOG(LogTrafficPopulator, Display, TEXT("PARADO_FUERA %s carril=%s s=%.0f lateral=%.0f yaw=%.0f yaw_carril=%.0f pos=(%.0f,%.0f) motivo=%s obj=%.1f sensor=%s@%.0f lider=%s cruce=%d salida_deseada=%s | cerca:%s"),
+			UE_LOG(LogTrafficPopulator, Display, TEXT("PARADO_FUERA %s carril=%s s=%.0f lateral=%.0f yaw=%.0f yaw_carril=%.0f pos=(%.0f,%.0f) motivo=%s obj=%.1f sensor=%s@%.0f lider=%s cruce=%d salida_deseada=%s z=%.0f pitch=%.0f tipo=%s toca:%s | cerca:%s"),
 				*Short(Car), *GetNameSafe(Car->SplineActor), S, Lateral, Car->GetActorRotation().Yaw, LaneYaw,
 				Car->GetActorLocation().X, Car->GetActorLocation().Y, *TrafficClassifyStoppedCar(Car), D.TargetKmh,
 				*D.SensorBlocker, D.SensorGapCm < 1.0e6f ? D.SensorGapCm : -1.f,
-				*Short(Car->VehicleLeader), (int32)Car->IntersectionDriveState, *GetNameSafe(Car->DesiredExitRoad), *Around);
+				*Short(Car->VehicleLeader), (int32)Car->IntersectionDriveState, *GetNameSafe(Car->DesiredExitRoad),
+				Car->GetActorLocation().Z, Car->GetActorRotation().Pitch,
+				bFlipped ? TEXT("volcado") : (bOffRoute ? TEXT("fuera") : (bTwisted ? TEXT("atravesado") : TEXT("empotrado"))),
+				*Touching, *Around);
 		}
 
-		// Reponer en un hueco libre de un carril normal (lejos de los demas coches).
-		TArray<ASplineRoad*> Roads;
-		for (TActorIterator<ASplineRoad> RIt(W); RIt; ++RIt)
+		const FString From = Car->SplineActor ? Car->SplineActor->GetName() : TEXT("-");
+		float S = 0.f;
+		if (PlaceInFreeLane(Car, &S))
 		{
-			ASplineRoad* Road = *RIt;
-			if (Road && Road->Spline && !Road->bIsRoundaboutRing && !Road->bIsRoundaboutExit && !Road->bIsIntersectionExit
-				&& !Road->bIsIntersectionApproach && !Road->bIsRoundaboutApproach && Road->Spline->GetSplineLength() > 3000.f)
-			{
-				Roads.Add(Road);
-			}
-		}
-		bool bPlaced = false;
-		for (int32 Try = 0; Try < 30 && Roads.Num() > 0 && !bPlaced; ++Try)
-		{
-			ASplineRoad* Road = Roads[FMath::RandRange(0, Roads.Num() - 1)];
-			const float Len = Road->Spline->GetSplineLength();
-			const float S = FMath::FRandRange(800.f, Len - 800.f);
-			const FVector P = Road->Spline->GetLocationAtDistanceAlongSpline(S, ESplineCoordinateSpace::World);
-			TArray<ATrafficCar*> Near;
-			if (Registry)
-			{
-				Registry->QueryCarsInRadius(P, 2500.f, Near);
-			}
-			if (Near.Num() > 0)
-			{
-				continue;
-			}
-			const FString From = Car->SplineActor ? Car->SplineActor->GetName() : TEXT("-");
-			Car->DeactivateToPool();
-			Car->ActivateFromPool(Road, S, nullptr);
-			bPlaced = true;
 			++RecoveredCount;
 			UE_LOG(LogTrafficPopulator, Display, TEXT("RECUPERADO %s (%s en %s) -> %s s=%.0f [total %d]"),
-				*Car->GetName(), bFlipped ? TEXT("volcado") : (bOffRoute ? TEXT("fuera del carril") : TEXT("atravesado")), *From, *Road->GetName(), S, RecoveredCount);
+				*Car->GetName(), bFlipped ? TEXT("volcado") : (bOffRoute ? TEXT("fuera del carril") : (bTwisted ? TEXT("atravesado") : TEXT("empotrado"))), *From,
+				*GetNameSafe(Car->SplineActor), S, RecoveredCount);
 		}
 		BadSince.Remove(Car);
 	}
+}
+
+bool ATrafficCircuitPopulator::PlaceInFreeLane(ATrafficCar* Car, float* OutS)
+{
+	// Hueco libre en un carril normal (lejos de los demas coches).
+	UWorld* W = GetWorld();
+	UTrafficVehicleRegistrySubsystem* Registry = UTrafficVehicleRegistrySubsystem::Get(this);
+	TArray<ASplineRoad*> Roads;
+	for (TActorIterator<ASplineRoad> RIt(W); RIt; ++RIt)
+	{
+		ASplineRoad* Road = *RIt;
+		if (Road && Road->Spline && !Road->bIsRoundaboutRing && !Road->bIsRoundaboutExit && !Road->bIsIntersectionExit
+			&& !Road->bIsIntersectionApproach && !Road->bIsRoundaboutApproach && !Road->bIsForcedMergeLane && Road->Spline->GetSplineLength() > 3000.f)
+		{
+			Roads.Add(Road);
+		}
+	}
+	for (int32 Try = 0; Try < 30 && Roads.Num() > 0; ++Try)
+	{
+		ASplineRoad* Road = Roads[FMath::RandRange(0, Roads.Num() - 1)];
+		const float S = FMath::FRandRange(800.f, Road->Spline->GetSplineLength() - 800.f);
+		const FVector P = Road->Spline->GetLocationAtDistanceAlongSpline(S, ESplineCoordinateSpace::World);
+		TArray<ATrafficCar*> Near;
+		if (Registry)
+		{
+			Registry->QueryCarsInRadius(P, 2500.f, Near);
+		}
+		if (Near.Num() > 0)
+		{
+			continue;
+		}
+		Car->DeactivateToPool();
+		Car->ActivateFromPool(Road, S, nullptr);
+		if (OutS)
+		{
+			*OutS = S;
+		}
+		return true;
+	}
+	return false;
 }
 
 bool ATrafficCircuitPopulator::ResolveClasses()
