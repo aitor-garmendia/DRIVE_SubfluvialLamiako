@@ -131,6 +131,10 @@ void FTrafficNetworkSnapshot::Build(const TArray<ASplineRoad*>& Roads)
 		const ASplineRoad* Ring = R.RoundaboutController ? R.RoundaboutController->RingLane : nullptr;
 		L.RingIn = R.bIsRoundaboutApproach ? Find(Ring) : INDEX_NONE;
 		L.RingOut = R.bIsRoundaboutExit ? Find(Ring) : INDEX_NONE;
+		if (R.bIsRoundaboutRing && R.RoundaboutController && R.RoundaboutController->OuterRing)
+		{
+			L.OuterRing = Find(R.RoundaboutController->OuterRing->RingLane);
+		}
 		switch (R.ApproachRule)
 		{
 		case ETrafficApproachRule::Priority: L.Rule = TEXT("prioridad"); break;
@@ -327,6 +331,34 @@ FVector FTrafficNetworkSnapshot::NearestOnLane(int32 Lane, const FVector& P, flo
 	}
 	if (OutS) { *OutS = BestS; }
 	return Best;
+}
+
+void FTrafficNetworkSnapshot::AtDistance(int32 Lane, float S, FVector& OutP, FVector& OutDir) const
+{
+	const FTrafficLaneInfo& L = Lanes[Lane];
+	const TArray<FVector>& Pts = L.Points;
+	if (Pts.Num() < 2)
+	{
+		OutP = L.Start();
+		OutDir = FVector::ForwardVector;
+		return;
+	}
+	if (L.bClosed && L.LengthCm > 1.f)
+	{
+		S = FMath::Fmod(S, L.LengthCm);
+		if (S < 0.f) { S += L.LengthCm; }
+	}
+	for (int32 i = 1; i < Pts.Num(); ++i)
+	{
+		const float D = FVector::Dist(Pts[i - 1], Pts[i]);
+		if (S <= D || i == Pts.Num() - 1)
+		{
+			OutP = FMath::Lerp(Pts[i - 1], Pts[i], FMath::Clamp(S / FMath::Max(1.f, D), 0.f, 1.f));
+			OutDir = (Pts[i] - Pts[i - 1]).GetSafeNormal();
+			return;
+		}
+		S -= D;
+	}
 }
 
 bool FTrafficNetworkSnapshot::HasUnsaved() const

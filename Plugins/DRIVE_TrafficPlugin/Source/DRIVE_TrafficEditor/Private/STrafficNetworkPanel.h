@@ -99,7 +99,12 @@ private:
 	void RemovePoint();
 	void SmoothPoint();
 	void Refit(float Factor);
-	void Connect(int32 From, int32 To);
+	/** RingPoint: sitio del anillo que se ha tocado, si uno de los dos es una glorieta. */
+	void Connect(int32 From, int32 To, const FVector& RingPoint);
+	/** Ramal nuevo entre un anillo y un carril, saliendo o entrando en curva. */
+	void ConnectRing(int32 Ring, int32 Lane, bool bIn, const FVector& RingPoint);
+	/** Anillo a menos de MaxCm de P. */
+	int32 RingNear(const FVector& P, float MaxCm, FVector& OutPoint) const;
 	void Disconnect(int32 From, int32 To);
 	void FinishDrawing();
 	void Erase(int32 Lane);
@@ -139,6 +144,7 @@ private:
 	float FitTolerance = 25.f;
 	// Conectar
 	int32 ConnectFrom = INDEX_NONE;
+	FVector ConnectPoint = FVector::ZeroVector;
 	// Dibujar
 	TArray<FVector> Drawing;
 

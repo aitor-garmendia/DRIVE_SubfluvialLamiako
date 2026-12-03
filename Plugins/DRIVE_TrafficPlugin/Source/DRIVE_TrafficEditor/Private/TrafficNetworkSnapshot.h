@@ -32,6 +32,8 @@ struct FTrafficLaneInfo
 	/** Anillo de glorieta en el que entra (su final) o del que sale (su comienzo). */
 	int32 RingIn = INDEX_NONE;
 	int32 RingOut = INDEX_NONE;
+	/** En un anillo interior: el exterior, que es el que tiene las salidas. */
+	int32 OuterRing = INDEX_NONE;
 	/** Entrada de un cruce con control de paso. */
 	bool bIntersectionEntry = false;
 	FString Rule;
@@ -81,6 +83,8 @@ struct FTrafficNetworkSnapshot
 	int32 AddLane(const TArray<FVector>& Control, float LimitKmh);
 	/** Punto del anillo mas cercano a P y su distancia a lo largo del anillo. */
 	FVector NearestOnLane(int32 Lane, const FVector& P, float* OutS = nullptr) const;
+	/** Punto y direccion de un carril (cerrado o no) a S cm de su comienzo. */
+	void AtDistance(int32 Lane, float S, FVector& OutP, FVector& OutDir) const;
 	bool HasUnsaved() const;
 	/** Lleva los cambios a los actores y guarda el mapa de trafico, con copia del anterior. OutError vacio si va bien. */
 	bool Save(FString& OutError);
