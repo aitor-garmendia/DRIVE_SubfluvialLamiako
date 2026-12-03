@@ -2,6 +2,7 @@
 // (TrafficCar.cpp se dividio por areas; todos los ficheros implementan la misma clase.)
 
 #include "Objects/TrafficCar.h"
+#include "Objects/TrafficLog.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 #include "Kismet/KismetMathLibrary.h"
@@ -1304,7 +1305,7 @@ void ATrafficCar::FinalizeLaneChange()
 
 	if (bDebugLaneChange)
 	{
-		UE_LOG(LogTemp, Log, TEXT("Lane change finalized: Car=%s NewLane=%s"),
+		UE_LOG(LogTrafficCar, Log, TEXT("Lane change finalized: Car=%s NewLane=%s"),
 			*GetName(), *GetNameSafe(SplineActor));
 	}
 }

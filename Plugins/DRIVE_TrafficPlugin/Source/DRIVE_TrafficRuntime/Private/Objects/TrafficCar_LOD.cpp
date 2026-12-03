@@ -339,9 +339,14 @@ bool ATrafficCar::IsOverlappingOtherTrafficCar() const
 		return false;
 	}
 
-	// Caja orientada a partir de los limites locales de la malla, algo reducida y sin la
-	// parte baja (para no contar el suelo ni roces minimos).
-	const FBoxSphereBounds Local = VehicleMesh->CalcBounds(FTransform::Identity);
+	// Caja orientada a partir de los limites locales del vehiculo entero (no solo de la malla esqueletica, que en
+	// los coches Nanite son las ruedas), algo reducida y sin la parte baja (para no contar el suelo ni roces minimos).
+	const FBox VisualBox = GetVisualBoxInMeshSpace(VehicleMesh);
+	if (!VisualBox.IsValid)
+	{
+		return false;
+	}
+	const FBoxSphereBounds Local(VisualBox);
 	const FVector Extent(Local.BoxExtent.X * 0.92f, Local.BoxExtent.Y * 0.85f, Local.BoxExtent.Z * 0.6f);
 	if (Extent.X < 10.f || Extent.Y < 10.f)
 	{

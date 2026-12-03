@@ -547,6 +547,12 @@ void UTrafficPlayerSubsystem::UpdateProxy(APawn* Pawn)
 		if (const UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(Pawn->GetRootComponent()))
 		{
 			LengthCm = FMath::Max(300.f, Root->CalcBounds(FTransform::Identity).BoxExtent.X * 2.f);
+			// Con carroceria Nanite la malla raiz son solo las ruedas: cuenta tambien la carroceria.
+			const FBox VisualBox = ATrafficCar::GetVisualBoxInMeshSpace(Cast<USkeletalMeshComponent>(Root));
+			if (VisualBox.IsValid)
+			{
+				LengthCm = FMath::Max(LengthCm, static_cast<float>(VisualBox.GetSize().X));
+			}
 		}
 		P->VehicleLengthCm = LengthCm;
 		P->FinishSpawning(T);

@@ -2,6 +2,7 @@
 // (TrafficCar.cpp se dividio por areas; todos los ficheros implementan la misma clase.)
 
 #include "Objects/TrafficCar.h"
+#include "Objects/TrafficLog.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
@@ -348,7 +349,7 @@ void ATrafficCar::CommitRoadTransition(ASplineRoad* TargetRoad, float EntryS)
 
 	if (bDebugNextRoadTransition)
 	{
-		UE_LOG(LogTemp, Log,
+		UE_LOG(LogTrafficCar, Log,
 			TEXT("[%s] Road transition (NO TELEPORT) -> %s | EntryS=%.1f SafeEntryS=%.1f | Leader=%s"),
 			*GetName(),
 			*GetNameSafe(TargetRoad),
@@ -471,7 +472,7 @@ bool ATrafficCar::CommitRoadTransitionExplicitS(ASplineRoad* TargetRoad, float E
 
 		if (bDebugNextRoadTransition)
 		{
-			UE_LOG(LogTemp, Warning,
+			UE_LOG(LogTrafficCar, Log,
 				TEXT("[%s] Explicit road transition BLOCKED -> %s | EntryS=%.1f | Front=%s | Gap=%.1f"),
 				*GetName(),
 				*GetNameSafe(TargetRoad),
@@ -551,7 +552,7 @@ bool ATrafficCar::CommitRoadTransitionExplicitS(ASplineRoad* TargetRoad, float E
 
 	if (bDebugNextRoadTransition)
 	{
-		UE_LOG(LogTemp, Log,
+		UE_LOG(LogTrafficCar, Log,
 			TEXT("[%s] Explicit road transition -> %s | EntryS=%.1f | Leader=%s"),
 			*GetName(),
 			*GetNameSafe(TargetRoad),

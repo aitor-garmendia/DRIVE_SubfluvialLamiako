@@ -845,6 +845,89 @@ namespace CircuitES
 		return Road;
 	}
 
+	// Cambios hechos a mano en el modo Trafico del editor (trayectorias, conexiones, carriles nuevos y borrados): mandan sobre los
+	// calculados. Se aplican al documento antes de construir nada.
+	static void ApplyLaneEdits(const TSharedPtr<FJsonObject>& Doc, const FString& EditsPath)
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> E;
+		if (!FFileHelper::LoadFileToString(Text, *EditsPath) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), E) || !E)
+		{
+			return;
+		}
+		const auto Names = [&E](const TCHAR* Field)
+		{
+			TSet<FString> Out;
+			const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+			if (E->TryGetArrayField(Field, A))
+			{
+				for (const TSharedPtr<FJsonValue>& V : *A) { Out.Add(V->AsString()); }
+			}
+			return Out;
+		};
+		const TSet<FString> New = Names(TEXT("nuevos")), Gone = Names(TEXT("borrados"));
+		TArray<TSharedPtr<FJsonValue>> Pieces;
+		for (const TSharedPtr<FJsonValue>& V : Doc->GetArrayField(TEXT("piezas")))
+		{
+			if (!Gone.Contains(V->AsObject()->GetStringField(TEXT("id"))))
+			{
+				Pieces.Add(V);
+			}
+		}
+		for (const FString& Id : New)
+		{
+			TSharedPtr<FJsonObject> O = MakeShared<FJsonObject>();
+			O->SetStringField(TEXT("id"), Id);
+			O->SetStringField(TEXT("lane"), Id);
+			O->SetStringField(TEXT("role"), TEXT("mid"));
+			O->SetStringField(TEXT("type"), TEXT("editor"));
+			O->SetStringField(TEXT("name"), Id);
+			O->SetStringField(TEXT("side"), TEXT("RightMost"));
+			O->SetNumberField(TEXT("speed"), 50);
+			O->SetNumberField(TEXT("width"), 350);
+			O->SetNumberField(TEXT("index"), 0);
+			O->SetNumberField(TEXT("edge_lanes"), 1);
+			O->SetArrayField(TEXT("pts"), {});
+			O->SetArrayField(TEXT("next"), {});
+			O->SetArrayField(TEXT("next_w"), {});
+			Pieces.Add(MakeShared<FJsonValueObject>(O));
+		}
+		int32 NPts = 0, NNext = 0, NProps = 0;
+		const TSharedPtr<FJsonObject>* Pts = nullptr;
+		const TSharedPtr<FJsonObject>* Next = nullptr;
+		const TSharedPtr<FJsonObject>* Props = nullptr;
+		E->TryGetObjectField(TEXT("pts"), Pts);
+		E->TryGetObjectField(TEXT("next"), Next);
+		E->TryGetObjectField(TEXT("props"), Props);
+		for (const TSharedPtr<FJsonValue>& V : Pieces)
+		{
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			const FString Id = O->GetStringField(TEXT("id"));
+			const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+			const TSharedPtr<FJsonObject>* P = nullptr;
+			if (Pts && (*Pts)->TryGetArrayField(Id, A))
+			{
+				O->SetArrayField(TEXT("pts"), *A);
+				++NPts;
+			}
+			if (Next && (*Next)->TryGetArrayField(Id, A))
+			{
+				O->SetArrayField(TEXT("next"), *A);
+				O->SetArrayField(TEXT("next_w"), {});
+				++NNext;
+			}
+			if (Props && (*Props)->TryGetObjectField(Id, P))
+			{
+				O->SetNumberField(TEXT("speed"), (*P)->GetNumberField(TEXT("speed")));
+				O->SetBoolField(TEXT("open_end"), (*P)->GetBoolField(TEXT("open_end")));
+				++NProps;
+			}
+		}
+		Doc->SetArrayField(TEXT("piezas"), Pieces);
+		UE_LOG(LogTrafficCircuit, Display, TEXT("Ediciones a mano: %d trayectorias, %d conexiones, %d datos, %d carriles nuevos, %d borrados"),
+			NPts, NNext, NProps, New.Num(), Gone.Num());
+	}
+
 	// =====================================================================================
 	// Red real importada (OSM -> SUMO -> Tools/OSMArtaza/red_a_ue.py): -OsmRed=<json> [-OsmMapa=/Game/...]
 	// El JSON ya trae las piezas partidas (salida / tramo / acceso), anillos, controladores, superficie y entradas.
@@ -995,6 +1078,7 @@ namespace CircuitES
 		// ---- Carriles ----
 		TMap<FString, ASplineRoad*> Road;
 		TMap<FString, TSharedPtr<FJsonObject>> PieceJson;
+		ApplyLaneEdits(Doc, FPaths::GetPath(JsonPath) / TEXT("ediciones_carriles.json"));
 		for (const TSharedPtr<FJsonValue>& V : Doc->GetArrayField(TEXT("piezas")))
 		{
 			const TSharedPtr<FJsonObject> O = V->AsObject();

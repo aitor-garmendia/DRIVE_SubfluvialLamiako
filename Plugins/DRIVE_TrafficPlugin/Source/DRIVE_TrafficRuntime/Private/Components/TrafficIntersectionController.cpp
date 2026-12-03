@@ -1,9 +1,13 @@
 #include "Components/TrafficIntersectionController.h"
+#include "Objects/TrafficLog.h"
 
 #include "Components/VehicleListComponent.h"
 #include "Objects/SplineRoad.h"
 #include "Objects/TrafficCar.h"
 #include "Subsystems/TrafficVehicleRegistrySubsystem.h"
+#include "ProfilingDebugging/CsvProfiler.h"
+
+CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 
 ATrafficIntersectionController::ATrafficIntersectionController()
 {
@@ -19,6 +23,7 @@ void ATrafficIntersectionController::BeginPlay()
 
 void ATrafficIntersectionController::Tick(float DeltaTime)
 {
+	CSV_SCOPED_TIMING_STAT(TrafficAI, IntersectionControllers);
     Super::Tick(DeltaTime);
     if (IsSignedPriorityMode())
     {
@@ -41,9 +46,7 @@ void ATrafficIntersectionController::RegisterApproachingVehicle(
     }
 
     const float LaneLen = Entry->Spline->GetSplineLength();
-    const float S = Entry->Spline->GetDistanceAlongSplineAtLocation(
-        Car->GetActorLocation(),
-        ESplineCoordinateSpace::World);
+    const float S = Car->GetCachedDistanceAlongSpline(Entry->Spline);
 
     const float DistToEnd = FMath::Max(0.f, LaneLen - S);
     const float DistToStopLine = FMath::Max(0.f, DistToEnd - StopLineDistanceCm);
@@ -182,12 +185,6 @@ bool ATrafficIntersectionController::GetDistanceToQueueTargetCm(const ATrafficCa
         return false;
     }
 
-    const int32 QueueIndex = GetQueueIndexForVehicle(Car);
-    if (QueueIndex == INDEX_NONE)
-    {
-        return false;
-    }
-
     const ASplineRoad* EntryLane = MyState->EntryLane.Get();
     if (!EntryLane)
     {
@@ -203,6 +200,10 @@ bool ATrafficIntersectionController::GetDistanceToQueueTargetCm(const ATrafficCa
     TArray<const FIntersectionVehicleState*> OrderedStates;
     BuildOrderedQueueForEntry(EntryLane, OrderedStates);
 
+    const int32 QueueIndex = OrderedStates.IndexOfByPredicate([Car](const FIntersectionVehicleState* State)
+    {
+        return State && State->Car.Get() == Car;
+    });
     if (!OrderedStates.IsValidIndex(QueueIndex))
     {
         return false;
@@ -381,7 +382,7 @@ FIntersectionVehicleState* ATrafficIntersectionController::ChooseNextVehicleToGr
 
     if (bDebugController && Best && Best->Car.IsValid())
     {
-        UE_LOG(LogTemp, Log,
+        UE_LOG(LogTrafficCar, Log,
             TEXT("[IntersectionController] Grant -> %s | Entry=%s | Exit=%s | Arrival=%d"),
             *GetNameSafe(Best->Car.Get()),
             *GetNameSafe(Best->EntryLane.Get()),
@@ -481,10 +482,24 @@ void ATrafficIntersectionController::BuildOrderedQueueForEntry(
         OutStates.Add(&State);
     }
 
-    OutStates.Sort([this, Entry](const FIntersectionVehicleState& A, const FIntersectionVehicleState& B)
+    if (OutStates.Num() < 2)
     {
-        const float DistA = GetDistanceToEnd(A.Car.Get(), Entry);
-        const float DistB = GetDistanceToEnd(B.Car.Get(), Entry);
+        return;
+    }
+
+    // La distancia de cada coche se calcula una vez, antes de ordenar. Antes se buscaba en la spline en cada comparacion,
+    // y cada coche de la cola la ordena varias veces por fotograma: con 30 esperando, 94 ms por fotograma.
+    TMap<const FIntersectionVehicleState*, float, TInlineSetAllocator<32>> Dist;
+    Dist.Reserve(OutStates.Num());
+    for (const FIntersectionVehicleState* State : OutStates)
+    {
+        Dist.Add(State, GetDistanceToEnd(State->Car.Get(), Entry));
+    }
+
+    OutStates.Sort([&Dist](const FIntersectionVehicleState& A, const FIntersectionVehicleState& B)
+    {
+        const float DistA = Dist.FindChecked(&A);
+        const float DistB = Dist.FindChecked(&B);
 
         if (!FMath::IsNearlyEqual(DistA, DistB, 1.0f))
         {
@@ -502,15 +517,28 @@ void ATrafficIntersectionController::BuildOrderedQueueForEntry(
 
 ATrafficCar* ATrafficIntersectionController::GetHeadVehicleForEntry(ASplineRoad* Entry) const
 {
-    TArray<const FIntersectionVehicleState*> OrderedStates;
-    BuildOrderedQueueForEntry(Entry, OrderedStates);
-
-    if (OrderedStates.Num() == 0 || !OrderedStates[0] || !OrderedStates[0]->Car.IsValid())
+    // Solo hace falta el primero: un repaso, sin ordenar la cola entera (mismo criterio que BuildOrderedQueueForEntry).
+    const FIntersectionVehicleState* Best = nullptr;
+    float BestDist = BIG_NUMBER;
+    for (const FIntersectionVehicleState& State : WaitingVehicles)
     {
-        return nullptr;
+        if (!Entry || State.EntryLane.Get() != Entry || !State.Car.IsValid() || State.bInsideIntersection)
+        {
+            continue;
+        }
+        const float Dist = GetDistanceToEnd(State.Car.Get(), Entry);
+        const bool bTie = Best && FMath::IsNearlyEqual(Dist, BestDist, 1.0f);
+        const bool bWins = !Best || (bTie
+            ? (State.ArrivalOrder != Best->ArrivalOrder ? State.ArrivalOrder < Best->ArrivalOrder : State.RequestTime < Best->RequestTime)
+            : Dist < BestDist);
+        if (bWins)
+        {
+            Best = &State;
+            BestDist = Dist;
+        }
     }
 
-    return OrderedStates[0]->Car.Get();
+    return Best ? Best->Car.Get() : nullptr;
 }
 
 float ATrafficIntersectionController::GetDistanceToEnd(const ATrafficCar* Car, const ASplineRoad* Lane) const
@@ -520,11 +548,7 @@ float ATrafficIntersectionController::GetDistanceToEnd(const ATrafficCar* Car, c
         return BIG_NUMBER;
     }
 
-    const float S = Lane->Spline->GetDistanceAlongSplineAtLocation(
-        Car->GetActorLocation(),
-        ESplineCoordinateSpace::World);
-
-    return FMath::Max(0.f, Lane->Spline->GetSplineLength() - S);
+    return FMath::Max(0.f, Lane->Spline->GetSplineLength() - Car->GetCachedDistanceAlongSpline(Lane->Spline));
 }
 
 bool ATrafficIntersectionController::IsRouteAllowed(ASplineRoad* Entry, ASplineRoad* Exit) const

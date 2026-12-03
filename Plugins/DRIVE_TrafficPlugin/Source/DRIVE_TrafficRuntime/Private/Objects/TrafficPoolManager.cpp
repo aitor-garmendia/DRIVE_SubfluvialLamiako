@@ -1,4 +1,5 @@
 #include "Objects/TrafficPoolManager.h"
+#include "Objects/TrafficLog.h"
 #include "Objects/TrafficCar.h"
 #include "Subsystems/TrafficMetricsSubsystem.h"
 
@@ -84,7 +85,7 @@ void ATrafficPoolManager::BuildPool()
 
 		if (bLogPoolEvents)
 		{
-			UE_LOG(LogTemp, Log, TEXT("TrafficPoolManager::BuildPool -> clase %s, prewarm=%d, disponibles=%d"),
+			UE_LOG(LogTrafficCar, Log, TEXT("TrafficPoolManager::BuildPool -> clase %s, prewarm=%d, disponibles=%d"),
 				*GetNameSafe(Config.CarClass),
 				Config.PrewarmCount,
 				Bucket.Cars.Num());
@@ -93,7 +94,7 @@ void ATrafficPoolManager::BuildPool()
 
 	if (bLogPoolEvents)
 	{
-		UE_LOG(LogTemp, Log, TEXT("TrafficPoolManager::BuildPool -> total disponibles=%d"),
+		UE_LOG(LogTrafficCar, Log, TEXT("TrafficPoolManager::BuildPool -> total disponibles=%d"),
 			GetTotalAvailableCount());
 	}
 }
@@ -129,7 +130,7 @@ ATrafficCar* ATrafficPoolManager::AcquireFreeCarInternal(TSubclassOf<ATrafficCar
 
 		if (bLogPoolEvents)
 		{
-			UE_LOG(LogTemp, Log,
+			UE_LOG(LogTrafficCar, Log,
 				TEXT("TrafficPoolManager::AcquireFreeCarInternal -> adquirido %s de clase %s, quedan=%d"),
 				*GetNameSafe(Car),
 				*GetNameSafe(CarClass),
@@ -200,7 +201,7 @@ void ATrafficPoolManager::AddActiveCarInternal(ATrafficCar* Car)
 
 	if (bLogPoolEvents)
 	{
-		UE_LOG(LogTemp, Log, TEXT("TrafficPoolManager::AddActiveCarInternal -> %s activo, activos=%d"),
+		UE_LOG(LogTrafficCar, Log, TEXT("TrafficPoolManager::AddActiveCarInternal -> %s activo, activos=%d"),
 			*GetNameSafe(Car),
 			ActiveCars.Num());
 	}
@@ -217,7 +218,7 @@ void ATrafficPoolManager::RemoveActiveCarInternal(ATrafficCar* Car)
 
 	if (bLogPoolEvents)
 	{
-		UE_LOG(LogTemp, Log, TEXT("TrafficPoolManager::RemoveActiveCarInternal -> %s retirado, activos=%d"),
+		UE_LOG(LogTrafficCar, Log, TEXT("TrafficPoolManager::RemoveActiveCarInternal -> %s retirado, activos=%d"),
 			*GetNameSafe(Car),
 			ActiveCars.Num());
 	}
@@ -258,7 +259,7 @@ void ATrafficPoolManager::ReturnCarToPool(ATrafficCar* Car)
 
 	if (bLogPoolEvents)
 	{
-		UE_LOG(LogTemp, Log,
+		UE_LOG(LogTrafficCar, Log,
 			TEXT("TrafficPoolManager::ReturnCarToPool -> %s devuelto a clase %s, disponibles=%d"),
 			*GetNameSafe(Car),
 			*GetNameSafe(CarClass),
@@ -308,7 +309,7 @@ ATrafficCar* ATrafficPoolManager::SpawnPooledCarByClass(TSubclassOf<ATrafficCar>
 
 	if (bLogPoolEvents)
 	{
-		UE_LOG(LogTemp, Log, TEXT("TrafficPoolManager::SpawnPooledCarByClass -> activado %s"),
+		UE_LOG(LogTrafficCar, Log, TEXT("TrafficPoolManager::SpawnPooledCarByClass -> activado %s"),
 			*GetNameSafe(Car));
 	}
 
@@ -357,7 +358,7 @@ ATrafficCar* ATrafficPoolManager::SpawnAnyConfiguredPooledCar(FTransform SpawnTr
 
 	if (bLogPoolEvents)
 	{
-		UE_LOG(LogTemp, Log, TEXT("TrafficPoolManager::SpawnAnyConfiguredPooledCar -> activado %s"),
+		UE_LOG(LogTrafficCar, Log, TEXT("TrafficPoolManager::SpawnAnyConfiguredPooledCar -> activado %s"),
 			*GetNameSafe(Car));
 	}
 

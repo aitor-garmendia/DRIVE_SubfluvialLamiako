@@ -2,8 +2,10 @@
 // (TrafficCar.cpp se dividio por areas; todos los ficheros implementan la misma clase.)
 
 #include "Objects/TrafficCar.h"
+#include "Objects/TrafficLog.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 CSV_DEFINE_CATEGORY(TrafficAI, true);
+DEFINE_LOG_CATEGORY(LogTrafficCar);
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"

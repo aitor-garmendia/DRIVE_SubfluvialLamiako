@@ -1,0 +1,10 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0",
+  "FriendlyName": "DRIVE Fases de obra",
+  "Description": "Panel del editor para gestionar las fases de obra por etiquetas de actor y encontrar conflictos entre modelos.",
+  "Category": "DRIVE",
+  "CanContainContent": false,
+  "Modules": [{"Name": "DRIVE_PhaseTools", "Type": "Editor", "LoadingPhase": "PostEngineInit"}]
+}

@@ -2,6 +2,7 @@
 // (TrafficCar.cpp se dividio por areas; todos los ficheros implementan la misma clase.)
 
 #include "Objects/TrafficCar.h"
+#include "Objects/TrafficLog.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
@@ -55,7 +56,7 @@ void ATrafficCar::UpdatePlannedIntersectionRoute()
 
 	if (bDebugIntersectionLogic)
 	{
-		UE_LOG(LogTemp, Log,
+		UE_LOG(LogTrafficCar, Log,
 			TEXT("[%s] Intersection route chosen | Entry=%s | Exit=%s"),
 			*GetName(),
 			*GetNameSafe(SplineActor),
@@ -691,7 +692,7 @@ void ATrafficCar::UpdateIntersectionState()
 
                 if (bDebugIntersectionLogic)
                 {
-                    UE_LOG(LogTemp, Log,
+                    UE_LOG(LogTrafficCar, Log,
                         TEXT("[%s] Intersection request | Entry=%s | Exit=%s | Granted=%d"),
                         *GetName(),
                         *GetNameSafe(SplineActor),

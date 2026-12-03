@@ -4,7 +4,8 @@
 // Sets default values
 ASplineRoad::ASplineRoad()
 {
-	PrimaryActorTick.bCanEverTick = true;
+	// No hace nada en el Tick: eran 269 ticks vacios por fotograma en el Subfluvial.
+	PrimaryActorTick.bCanEverTick = false;
 
 	Spline = CreateDefaultSubobject<USplineComponent>(TEXT("Spline"));
 	RootComponent = Spline;

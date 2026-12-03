@@ -2,10 +2,13 @@
 // (TrafficCar.cpp se dividio por areas; todos los ficheros implementan la misma clase.)
 
 #include "Objects/TrafficCar.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Audio/TrafficEngineSynth.h"
 #include "ChaosWheeledVehicleMovementComponent.h"
 #include "ChaosVehicleWheel.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/TrafficVehicleLightsComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Engine/SkeletalMesh.h"
@@ -503,6 +506,36 @@ void ATrafficCar::UpdateAIGearbox(float DeltaTime)
 	}
 }
 
+FBox ATrafficCar::GetVisualBoxInMeshSpace(const USkeletalMeshComponent* SkMesh)
+{
+	FBox Box(ForceInit);
+	const USkeletalMesh* Asset = SkMesh ? SkMesh->GetSkeletalMeshAsset() : nullptr;
+	if (!Asset)
+	{
+		return Box;
+	}
+	Box = Asset->GetImportedBounds().GetBox();
+
+	const AActor* Owner = SkMesh->GetOwner();
+	if (!Owner)
+	{
+		return Box;
+	}
+	const FTransform MeshToWorld = SkMesh->GetComponentTransform();
+	TInlineComponentArray<UStaticMeshComponent*> Parts(Owner);
+	for (const UStaticMeshComponent* Part : Parts)
+	{
+		if (!Part || !Part->GetStaticMesh() || Part->IsUsingAbsoluteLocation()
+			|| !Part->ComponentHasTag(UTrafficVehicleLightsComponent::VisualTag))
+		{
+			continue;
+		}
+		const FTransform PartToMesh = Part->GetComponentTransform().GetRelativeTransform(MeshToWorld);
+		Box += Part->GetStaticMesh()->GetBoundingBox().TransformBy(PartToMesh);
+	}
+	return Box;
+}
+
 void ATrafficCar::MeasureVehicleLengthFromMesh()
 {
 	if (!bMeasureVehicleLengthFromMesh)
@@ -516,7 +549,7 @@ void ATrafficCar::MeasureVehicleLengthFromMesh()
 		return;
 	}
 	// Largo en la direccion de avance del actor (por si el mesh estuviera girado respecto al actor).
-	const FVector Size = Asset->GetImportedBounds().GetBox().GetSize() * SkMesh->GetComponentScale().GetAbs();
+	const FVector Size = GetVisualBoxInMeshSpace(SkMesh).GetSize() * SkMesh->GetComponentScale().GetAbs();
 	const FVector FwdLocal = SkMesh->GetComponentTransform().InverseTransformVectorNoScale(GetActorForwardVector());
 	const float LengthCm = FMath::Abs(Size.X * FwdLocal.X) + FMath::Abs(Size.Y * FwdLocal.Y) + FMath::Abs(Size.Z * FwdLocal.Z);
 	if (LengthCm < 250.f || LengthCm > 2500.f)

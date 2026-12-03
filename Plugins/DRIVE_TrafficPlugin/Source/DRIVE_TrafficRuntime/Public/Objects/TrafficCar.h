@@ -423,6 +423,11 @@ public:
 
 	void MeasureVehicleLengthFromMesh();
 
+	/** Caja del vehiculo entero en el espacio de la malla esqueletica, sin su escala. En los coches con carroceria
+	 *  Nanite la esqueletica solo trae las ruedas, asi que se le unen las mallas con la etiqueta TrafficVisual
+	 *  (carroceria y cristales). El remolque no cuenta: va con transformacion absoluta. */
+	static FBox GetVisualBoxInMeshSpace(const USkeletalMeshComponent* SkMesh);
+
 	bool IsPhysicsTuningApplied() const { return bPhysicsTuningApplied; }
 
 	/** Diagnostico: la salida elegida de la glorieta esta bloqueada (cola en el carril de salida). */

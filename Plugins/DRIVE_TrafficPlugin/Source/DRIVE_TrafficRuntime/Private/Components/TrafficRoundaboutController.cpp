@@ -1,4 +1,5 @@
 #include "Components/TrafficRoundaboutController.h"
+#include "Objects/TrafficLog.h"
 
 #include "Objects/TrafficCar.h"
 #include "Objects/SplineRoad.h"
@@ -7,6 +8,9 @@
 #include "Components/SplineComponent.h"
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
+#include "ProfilingDebugging/CsvProfiler.h"
+
+CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 
 ATrafficRoundaboutController::ATrafficRoundaboutController()
 {
@@ -48,6 +52,7 @@ float ATrafficRoundaboutController::GetExitWeight(const ASplineRoad* ExitLane) c
 
 void ATrafficRoundaboutController::Tick(float DeltaTime)
 {
+	CSV_SCOPED_TIMING_STAT(TrafficAI, RoundaboutControllers);
 	Super::Tick(DeltaTime);
 	Evaluate();
 	if (!OuterRing && StatsLogIntervalSec > 0.f && GetWorld() && GetWorld()->GetTimeSeconds() >= StatsNextLogSec)
@@ -886,7 +891,7 @@ void ATrafficRoundaboutController::NotifyVehicleEntered(ATrafficCar* Car)
 
 	if (bDebugRoundabout)
 	{
-		UE_LOG(LogTemp, Log,
+		UE_LOG(LogTrafficCar, Log,
 			TEXT("[Roundabout] Vehicle entered ring -> active entry reservation | Car=%s EntryS=%.1f"),
 			*GetNameSafe(Car),
 			EntryS);
@@ -1233,7 +1238,7 @@ bool ATrafficRoundaboutController::TryAcquireExitReservation(
 
 	if (bDebugRoundabout)
 	{
-		UE_LOG(LogTemp, Log,
+		UE_LOG(LogTrafficCar, Log,
 			TEXT("[Roundabout] Exit reservation -> Car=%s Exit=%s ExitS=%.1f"),
 			*GetNameSafe(Car),
 			*GetNameSafe(ExitLane),

@@ -7,6 +7,9 @@
 #include "GameFramework/PlayerController.h"
 #include "Camera/PlayerCameraManager.h"
 #include "HAL/IConsoleManager.h"
+#include "ProfilingDebugging/CsvProfiler.h"
+
+CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 
 DECLARE_CYCLE_STAT(TEXT("Traffic Registry RebuildBuckets"), STAT_TrafficRegistryRebuild, STATGROUP_Game);
 DECLARE_CYCLE_STAT(TEXT("Traffic Registry UpdateLOD"), STAT_TrafficRegistryLOD, STATGROUP_Game);
@@ -253,6 +256,7 @@ const TArray<ATrafficCar*>& UTrafficVehicleRegistrySubsystem::GetCarsOnIntersect
 
 void UTrafficVehicleRegistrySubsystem::Tick(float DeltaTime)
 {
+	CSV_SCOPED_TIMING_STAT(TrafficAI, RegistryTick);
 	LODTimer -= DeltaTime;
 	if (LODTimer > 0.f)
 	{
