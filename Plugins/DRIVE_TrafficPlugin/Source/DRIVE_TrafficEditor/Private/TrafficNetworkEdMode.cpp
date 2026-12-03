@@ -103,7 +103,7 @@ bool FTrafficNetworkEdMode::CapturedMouseMove(FEditorViewportClient* Client, FVi
 	TSharedPtr<STrafficNetworkPanel> P = Panel();
 	if (P && bActive && Ray(Client, X, Y, O, D))
 	{
-		P->Drag(O, D);
+		P->Drag(O, D, Viewport->KeyState(EKeys::LeftShift) || Viewport->KeyState(EKeys::RightShift));
 		Client->Invalidate(false, false);
 		return true;
 	}
@@ -142,7 +142,7 @@ bool FTrafficNetworkEdMode::InputKey(FEditorViewportClient* Client, FViewport* V
 		if ((Event == IE_Pressed || Event == IE_DoubleClick) && !bCamera)
 		{
 			FVector O, D;
-			if (Ray(Client, Viewport->GetMouseX(), Viewport->GetMouseY(), O, D) && P->Press(O, D, Event == IE_DoubleClick))
+			if (Ray(Client, Viewport->GetMouseX(), Viewport->GetMouseY(), O, D) && P->Press(O, D, Event == IE_DoubleClick, Viewport->KeyState(EKeys::LeftControl) || Viewport->KeyState(EKeys::RightControl)))
 			{
 				bActive = true;
 				Viewport->CaptureMouse(true);
@@ -157,7 +157,7 @@ bool FTrafficNetworkEdMode::InputKey(FEditorViewportClient* Client, FViewport* V
 		}
 		return false;
 	}
-	if (Event == IE_Pressed || (Event == IE_Repeat && (Key == EKeys::LeftBracket || Key == EKeys::RightBracket)))
+	if (Event == IE_Pressed)
 	{
 		const bool bCtrl = Viewport->KeyState(EKeys::LeftControl) || Viewport->KeyState(EKeys::RightControl);
 		if (P->Key(Key, bCtrl))

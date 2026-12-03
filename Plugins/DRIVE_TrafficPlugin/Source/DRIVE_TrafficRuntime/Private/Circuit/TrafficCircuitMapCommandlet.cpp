@@ -924,6 +924,84 @@ namespace CircuitES
 			}
 		}
 		Doc->SetArrayField(TEXT("piezas"), Pieces);
+		// Glorietas: carriles que se han desconectado de un anillo o conectado a otro.
+		const TSharedPtr<FJsonObject>* In = nullptr;
+		const TSharedPtr<FJsonObject>* OutRing = nullptr;
+		const TSharedPtr<FJsonObject>* Routes = nullptr;
+		E->TryGetObjectField(TEXT("glorieta_entradas"), In);
+		E->TryGetObjectField(TEXT("glorieta_salidas"), OutRing);
+		E->TryGetObjectField(TEXT("rutas"), Routes);
+		for (const TSharedPtr<FJsonValue>& V : Doc->GetArrayField(TEXT("glorietas")))
+		{
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			const FString Ring = O->GetStringField(TEXT("ring"));
+			TArray<TSharedPtr<FJsonValue>> Entries, Exits;
+			for (const TSharedPtr<FJsonValue>& X : O->GetArrayField(TEXT("entries")))
+			{
+				FString To;
+				const FString Lane = X->AsObject()->GetStringField(TEXT("lane"));
+				if (!In || !(*In)->TryGetStringField(Lane, To) || To == Ring) { Entries.Add(X); }
+			}
+			for (const TSharedPtr<FJsonValue>& X : O->GetArrayField(TEXT("exits")))
+			{
+				FString To;
+				if (!OutRing || !(*OutRing)->TryGetStringField(X->AsString(), To) || To == Ring) { Exits.Add(X); }
+			}
+			if (In)
+			{
+				for (const auto& KV : (*In)->Values)
+				{
+					const FString Lane(KV.Key);
+					if (KV.Value->AsString() == Ring && !Entries.ContainsByPredicate([&Lane](const TSharedPtr<FJsonValue>& X) { return X->AsObject()->GetStringField(TEXT("lane")) == Lane; }))
+					{
+						TSharedPtr<FJsonObject> N = MakeShared<FJsonObject>();
+						N->SetStringField(TEXT("lane"), Lane);
+						N->SetNumberField(TEXT("stopline_cm"), 450);
+						Entries.Add(MakeShared<FJsonValueObject>(N));
+					}
+				}
+			}
+			if (OutRing)
+			{
+				for (const auto& KV : (*OutRing)->Values)
+				{
+					const FString Lane(KV.Key);
+					if (KV.Value->AsString() == Ring && !Exits.ContainsByPredicate([&Lane](const TSharedPtr<FJsonValue>& X) { return X->AsString() == Lane; }))
+					{
+						Exits.Add(MakeShared<FJsonValueString>(Lane));
+					}
+				}
+			}
+			O->SetArrayField(TEXT("entries"), Entries);
+			O->SetArrayField(TEXT("exits"), Exits);
+		}
+		// Cruces: recorridos de las entradas cambiadas.
+		if (Routes)
+		{
+			for (const TSharedPtr<FJsonValue>& V : Doc->GetArrayField(TEXT("cruces")))
+			{
+				const TSharedPtr<FJsonObject> O = V->AsObject();
+				TArray<TSharedPtr<FJsonValue>> Entries, NewRoutes;
+				for (const TSharedPtr<FJsonValue>& X : O->GetArrayField(TEXT("routes")))
+				{
+					if (!(*Routes)->HasField(X->AsArray()[0]->AsString())) { NewRoutes.Add(X); }
+				}
+				for (const TSharedPtr<FJsonValue>& X : O->GetArrayField(TEXT("entries")))
+				{
+					const FString Lane = X->AsObject()->GetStringField(TEXT("lane"));
+					const TArray<TSharedPtr<FJsonValue>>* To = nullptr;
+					if (!(*Routes)->TryGetArrayField(Lane, To)) { Entries.Add(X); continue; }
+					for (const TSharedPtr<FJsonValue>& T : *To)
+					{
+						TArray<TSharedPtr<FJsonValue>> Pair = { MakeShared<FJsonValueString>(Lane), T };
+						NewRoutes.Add(MakeShared<FJsonValueArray>(Pair));
+					}
+					if (To->Num()) { Entries.Add(X); }
+				}
+				O->SetArrayField(TEXT("entries"), Entries);
+				O->SetArrayField(TEXT("routes"), NewRoutes);
+			}
+		}
 		UE_LOG(LogTrafficCircuit, Display, TEXT("Ediciones a mano: %d trayectorias, %d conexiones, %d datos, %d carriles nuevos, %d borrados"),
 			NPts, NNext, NProps, New.Num(), Gone.Num());
 	}

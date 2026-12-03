@@ -11,6 +11,8 @@
 
 #define LOCTEXT_NAMESPACE "PhaseModel"
 
+bool PhaseModel::bTouchedByUser = false;
+
 bool PhaseModel::IsPhaseTag(const FName& Tag)
 {
 	return Tag.ToString().StartsWith(TEXT("Fase "), ESearchCase::IgnoreCase);
@@ -165,6 +167,7 @@ int32 PhaseModel::Apply(UWorld* World, const TSet<FName>& Wanted, bool bPermanen
 
 void PhaseModel::Remember(UWorld* World, const TSet<FName>& Wanted)
 {
+	bTouchedByUser = true;
 	if (!World)
 	{
 		return;

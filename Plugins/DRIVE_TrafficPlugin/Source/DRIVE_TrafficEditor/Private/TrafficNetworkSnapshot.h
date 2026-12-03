@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "TrafficLaneCurve.h"
 #include "Engine/World.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -17,6 +18,9 @@ struct FTrafficLaneInfo
 	TArray<FVector> Points;
 	/** Puntos de la spline, los que se guardan. */
 	TArray<FVector> Control;
+	/** Curva para editar (vacia hasta que se elige el carril): anclajes con tiradores y los puntos que hay entre ellos. */
+	TArray<FTrafficAnchor> Anchors;
+	TArray<TArray<FVector>> Inner;
 	float LengthCm = 0.f;
 	float LimitKmh = 50.f;
 	ETrafficLaneKind Kind = ETrafficLaneKind::Normal;
@@ -25,6 +29,11 @@ struct FTrafficLaneInfo
 	int32 Left = INDEX_NONE;
 	int32 Right = INDEX_NONE;
 	int32 MergeTarget = INDEX_NONE;
+	/** Anillo de glorieta en el que entra (su final) o del que sale (su comienzo). */
+	int32 RingIn = INDEX_NONE;
+	int32 RingOut = INDEX_NONE;
+	/** Entrada de un cruce con control de paso. */
+	bool bIntersectionEntry = false;
 	FString Rule;
 	TArray<FString> Faults;
 	TWeakObjectPtr<ASplineRoad> Actor;
@@ -36,12 +45,16 @@ struct FTrafficLaneInfo
 	bool bEdited = false;
 	bool bLinksEdited = false;
 	bool bPropsEdited = false;
+	bool bRingEdited = false;
 
 	FVector Mid() const { return Points.Num() ? Points[Points.Num() / 2] : FVector::ZeroVector; }
 	FVector Start() const { return Control.Num() ? Control[0] : FVector::ZeroVector; }
 	FVector End() const { return Control.Num() ? Control.Last() : FVector::ZeroVector; }
-	/** Cruces y glorietas llevan ademas tablas de paso propias: sus conexiones no se cambian desde el editor de carriles. */
-	bool IsManaged() const { return Kind == ETrafficLaneKind::Approach || Kind == ETrafficLaneKind::RoundaboutRing || Kind == ETrafficLaneKind::RoundaboutLink; }
+	bool IsRing() const { return Kind == ETrafficLaneKind::RoundaboutRing; }
+	bool AnyEdit() const { return bEdited || bLinksEdited || bPropsEdited || bRingEdited; }
+	void ClearEdits() { bEdited = bLinksEdited = bPropsEdited = bRingEdited = false; }
+	void DropCurve() { Anchors.Reset(); Inner.Reset(); }
+	void MarkAll() { bEdited = bLinksEdited = bPropsEdited = bRingEdited = true; }
 };
 
 struct FTrafficNetworkSnapshot
@@ -66,6 +79,8 @@ struct FTrafficNetworkSnapshot
 	void Recheck();
 	/** Carril nuevo con esos puntos. Devuelve su indice. */
 	int32 AddLane(const TArray<FVector>& Control, float LimitKmh);
+	/** Punto del anillo mas cercano a P y su distancia a lo largo del anillo. */
+	FVector NearestOnLane(int32 Lane, const FVector& P, float* OutS = nullptr) const;
 	bool HasUnsaved() const;
 	/** Lleva los cambios a los actores y guarda el mapa de trafico, con copia del anterior. OutError vacio si va bien. */
 	bool Save(FString& OutError);
@@ -77,5 +92,5 @@ private:
 	ASplineRoad* CreateActor(FTrafficLaneInfo& Lane);
 	TWeakObjectPtr<UWorld> SourceWorld;
 	/** Todo lo cambiado desde que se leyo (para el fichero de ediciones). */
-	TSet<FString> TouchedPts, TouchedLinks, TouchedProps, Created, Deleted;
+	TSet<FString> TouchedPts, TouchedLinks, TouchedProps, TouchedRings, TouchedRoutes, Created, Deleted;
 };

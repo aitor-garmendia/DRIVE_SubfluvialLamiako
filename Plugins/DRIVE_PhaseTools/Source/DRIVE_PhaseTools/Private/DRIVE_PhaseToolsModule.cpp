@@ -3,6 +3,7 @@
 #include "Editor.h"
 #include "EditorModeManager.h"
 #include "GameFramework/Actor.h"
+#include "Containers/Ticker.h"
 #include "HAL/IConsoleManager.h"
 #include "EditorModeRegistry.h"
 #include "Modules/ModuleManager.h"
@@ -36,13 +37,24 @@ public:
 		FEditorModeRegistry::Get().RegisterMode<FPhaseEdMode>(FPhaseEdMode::Id, LOCTEXT("Mode", "Fases de obra"),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Layers"), true, 9001);
 		// Al abrir un mapa se vuelven a ver las fases que se eligieron la ultima vez.
+		// El aviso de "mapa abierto" llega antes de que el editor termine de preparar las piezas y la eleccion se perdia: se repite
+		// durante el primer minuto, solo hasta que el usuario toque las fases.
 		MapHandle = FEditorDelegates::OnMapOpened.AddLambda([](const FString&, bool)
 		{
-			UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
-			TSet<FName> Wanted;
-			if (PhaseModel::Recall(World, Wanted))
+			PhaseModel::bTouchedByUser = false;
+			for (const float Delay : { 0.5f, 3.f, 8.f, 20.f, 45.f })
 			{
-				PhaseModel::Apply(World, Wanted, false);
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+				{
+					UWorld* World = GEditor && !GEditor->PlayWorld ? GEditor->GetEditorWorldContext().World() : nullptr;
+					TSet<FName> Wanted;
+					if (World && !PhaseModel::bTouchedByUser && PhaseModel::Recall(World, Wanted))
+					{
+						const int32 N = PhaseModel::Apply(World, Wanted, false);
+						UE_LOG(LogTemp, Display, TEXT("FASES al abrir: %d piezas mostradas u ocultadas"), N);
+					}
+					return false;
+				}), Delay);
 			}
 		});
 	}

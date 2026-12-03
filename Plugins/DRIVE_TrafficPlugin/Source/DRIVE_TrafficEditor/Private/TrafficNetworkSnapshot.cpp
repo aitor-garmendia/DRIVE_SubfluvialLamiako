@@ -1,5 +1,7 @@
 #include "TrafficNetworkSnapshot.h"
 #include "Objects/SplineRoad.h"
+#include "Components/TrafficIntersectionController.h"
+#include "Components/TrafficRoundaboutController.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
@@ -125,6 +127,10 @@ void FTrafficNetworkSnapshot::Build(const TArray<ASplineRoad*>& Roads)
 		L.Left = Find(R.LeftParallel);
 		L.Right = Find(R.RightParallel);
 		L.MergeTarget = Find(R.MergeTargetLane);
+		L.bIntersectionEntry = R.bIsIntersectionApproach;
+		const ASplineRoad* Ring = R.RoundaboutController ? R.RoundaboutController->RingLane : nullptr;
+		L.RingIn = R.bIsRoundaboutApproach ? Find(Ring) : INDEX_NONE;
+		L.RingOut = R.bIsRoundaboutExit ? Find(Ring) : INDEX_NONE;
 		switch (R.ApproachRule)
 		{
 		case ETrafficApproachRule::Priority: L.Rule = TEXT("prioridad"); break;
@@ -294,16 +300,40 @@ int32 FTrafficNetworkSnapshot::AddLane(const TArray<FVector>& Control, float Lim
 	while (Names.Contains(New.Name));
 	New.Control = Control;
 	New.LimitKmh = LimitKmh;
-	New.bEdited = New.bLinksEdited = New.bPropsEdited = true;
+	New.MarkAll();
 	Resample(New);
 	return Lanes.Add(MoveTemp(New));
+}
+
+FVector FTrafficNetworkSnapshot::NearestOnLane(int32 Lane, const FVector& P, float* OutS) const
+{
+	FVector Best = P;
+	float BestD = BIG_NUMBER, S = 0.f, BestS = 0.f;
+	if (Lanes.IsValidIndex(Lane))
+	{
+		const TArray<FVector>& Pts = Lanes[Lane].Points;
+		for (int32 i = 1; i < Pts.Num(); ++i)
+		{
+			const FVector Q = FMath::ClosestPointOnSegment(P, Pts[i - 1], Pts[i]);
+			const float D = FVector::DistSquared(Q, P);
+			if (D < BestD)
+			{
+				BestD = D;
+				Best = Q;
+				BestS = S + FVector::Dist(Pts[i - 1], Q);
+			}
+			S += FVector::Dist(Pts[i - 1], Pts[i]);
+		}
+	}
+	if (OutS) { *OutS = BestS; }
+	return Best;
 }
 
 bool FTrafficNetworkSnapshot::HasUnsaved() const
 {
 	return Lanes.ContainsByPredicate([](const FTrafficLaneInfo& L)
 	{
-		return L.bDeleted ? L.Actor.IsValid() : (L.bEdited || L.bLinksEdited || L.bPropsEdited);
+		return L.bDeleted ? L.Actor.IsValid() : L.AnyEdit();
 	});
 }
 
@@ -389,6 +419,16 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 		{
 			if (ASplineRoad* Other = O.Actor.Get(); Other && Other != Road)
 			{
+				if (ATrafficRoundaboutController* RB = Other->bIsRoundaboutRing ? Other->RoundaboutController : nullptr)
+				{
+					RB->Entries.RemoveAll([Road](const FRoundaboutEntry& X) { return X.ApproachLane == Road; });
+					RB->Exits.RemoveAll([Road](const FRoundaboutExit& X) { return X.ExitLane == Road; });
+				}
+				if (ATrafficIntersectionController* IC = Other->IntersectionController)
+				{
+					IC->AllowedRoutes.RemoveAll([Road](const FIntersectionLaneRoute& X) { return X.EntryLane == Road || X.ExitLane == Road; });
+					IC->EntryLanes.Remove(Road);
+				}
 				Other->NextRoads.Remove(Road);
 				if (Other->LeftParallel == Road) { Other->LeftParallel = nullptr; }
 				if (Other->RightParallel == Road) { Other->RightParallel = nullptr; }
@@ -441,6 +481,32 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 			}
 			Road->NextRoadWeights.Reset();
 			TouchedLinks.Add(L.Name);
+			// Cruce con control de paso: sus recorridos permitidos son los de las conexiones.
+			if (L.bIntersectionEntry && Road->IntersectionController)
+			{
+				ATrafficIntersectionController* IC = Road->IntersectionController;
+				IC->AllowedRoutes.RemoveAll([Road](const FIntersectionLaneRoute& X) { return X.EntryLane == Road && !Road->NextRoads.Contains(X.ExitLane); });
+				for (ASplineRoad* Nx : Road->NextRoads)
+				{
+					if (!IC->AllowedRoutes.ContainsByPredicate([Road, Nx](const FIntersectionLaneRoute& X) { return X.EntryLane == Road && X.ExitLane == Nx; }))
+					{
+						FIntersectionLaneRoute New;
+						New.EntryLane = Road;
+						New.ExitLane = Nx;
+						IC->AllowedRoutes.Add(New);
+						Nx->bIsIntersectionExit = true;
+						Nx->IntersectionController = IC;
+					}
+				}
+				if (Road->NextRoads.IsEmpty())
+				{
+					IC->EntryLanes.Remove(Road);
+					Road->bIsIntersectionApproach = false;
+					Road->IntersectionController = nullptr;
+					L.bIntersectionEntry = false;
+				}
+				TouchedRoutes.Add(L.Name);
+			}
 		}
 		if (L.bPropsEdited)
 		{
@@ -448,6 +514,62 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 			Road->bOverrideSpeedLimit = true;
 			Road->bOpenEnd = L.bOpenEnd;
 			TouchedProps.Add(L.Name);
+		}
+		if (L.bRingEdited || (L.bEdited && (L.RingIn != INDEX_NONE || L.RingOut != INDEX_NONE)))
+		{
+			const auto Controller = [this](int32 Ring) { ASplineRoad* A = Lanes.IsValidIndex(Ring) ? Lanes[Ring].Actor.Get() : nullptr; return A ? A->RoundaboutController : nullptr; };
+			const auto SetSide = [&](bool bIn, int32 Ring)
+			{
+				// Conservar el peso de la salida si solo cambia de sitio.
+				float Weight = 1.f;
+				for (const FTrafficLaneInfo& O : Lanes)
+				{
+					ASplineRoad* A = O.IsRing() ? O.Actor.Get() : nullptr;
+					ATrafficRoundaboutController* RB = A ? A->RoundaboutController : nullptr;
+					if (!RB) { continue; }
+					if (bIn)
+					{
+						RB->Entries.RemoveAll([Road](const FRoundaboutEntry& X) { return X.ApproachLane == Road; });
+					}
+					else
+					{
+						if (const FRoundaboutExit* Old = RB->Exits.FindByPredicate([Road](const FRoundaboutExit& X) { return X.ExitLane == Road; })) { Weight = Old->Weight; }
+						RB->Exits.RemoveAll([Road](const FRoundaboutExit& X) { return X.ExitLane == Road; });
+					}
+				}
+				ATrafficRoundaboutController* RB = Controller(Ring);
+				(bIn ? Road->bIsRoundaboutApproach : Road->bIsRoundaboutExit) = RB != nullptr;
+				if (!RB) { return; }
+				Road->RoundaboutController = RB;
+				float S = 0.f;
+				NearestOnLane(Ring, bIn ? L.End() : L.Start(), &S);
+				if (bIn)
+				{
+					FRoundaboutEntry X;
+					X.ApproachLane = Road;
+					X.EntrySOnRing = S;
+					RB->Entries.Add(X);
+					Road->RoundaboutDecisionStartCm = FMath::Max(Road->RoundaboutDecisionStartCm, Road->RoundaboutStopLineDistanceCm + 3000.f);
+				}
+				else
+				{
+					FRoundaboutExit X;
+					X.ExitLane = Road;
+					X.ExitSOnRing = S;
+					X.Weight = Weight;
+					RB->Exits.Add(X);
+				}
+			};
+			SetSide(true, L.RingIn);
+			SetSide(false, L.RingOut);
+			if (!Road->bIsRoundaboutApproach && !Road->bIsRoundaboutExit && !Road->bIsRoundaboutRing)
+			{
+				Road->RoundaboutController = nullptr;
+			}
+			if (L.bRingEdited)
+			{
+				TouchedRings.Add(L.Name);
+			}
 		}
 	}
 	Pkg->MarkPackageDirty();
@@ -458,7 +580,7 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 	}
 	for (FTrafficLaneInfo& L : Lanes)
 	{
-		L.bEdited = L.bLinksEdited = L.bPropsEdited = false;
+		L.ClearEdits();
 	}
 	if (!WriteSidecar())
 	{
@@ -535,6 +657,21 @@ bool FTrafficNetworkSnapshot::WriteSidecar() const
 			Props->SetObjectField(L.Name, O);
 		}
 	}
+	TSharedPtr<FJsonObject> RingIn = Section(TEXT("glorieta_entradas")), RingOut = Section(TEXT("glorieta_salidas")), Routes = Section(TEXT("rutas"));
+	for (const FTrafficLaneInfo& L : Lanes)
+	{
+		if (!L.bDeleted && TouchedRings.Contains(L.Name))
+		{
+			RingIn->SetStringField(L.Name, Lanes.IsValidIndex(L.RingIn) ? Lanes[L.RingIn].Name : FString());
+			RingOut->SetStringField(L.Name, Lanes.IsValidIndex(L.RingOut) ? Lanes[L.RingOut].Name : FString());
+		}
+		if (!L.bDeleted && TouchedRoutes.Contains(L.Name))
+		{
+			TArray<TSharedPtr<FJsonValue>> A;
+			for (const int32 N : L.Next) { A.Add(MakeShared<FJsonValueString>(Lanes[N].Name)); }
+			Routes->SetArrayField(L.Name, A);
+		}
+	}
 	TSet<FString> New = List(TEXT("nuevos")), Gone = List(TEXT("borrados"));
 	for (const FString& S : Created) { New.Add(S); Gone.Remove(S); }
 	for (const FString& S : Deleted)
@@ -543,6 +680,9 @@ bool FTrafficNetworkSnapshot::WriteSidecar() const
 		Pts->RemoveField(S);
 		Next->RemoveField(S);
 		Props->RemoveField(S);
+		RingIn->RemoveField(S);
+		RingOut->RemoveField(S);
+		Routes->RemoveField(S);
 	}
 	SetList(TEXT("nuevos"), New);
 	SetList(TEXT("borrados"), Gone);

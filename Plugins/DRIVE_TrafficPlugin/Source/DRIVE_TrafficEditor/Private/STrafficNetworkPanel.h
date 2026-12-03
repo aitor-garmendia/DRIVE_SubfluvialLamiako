@@ -11,7 +11,7 @@ class FPrimitiveDrawInterface;
 class FSceneView;
 class UWorld;
 
-enum class ETrafficTool : uint8 { Move, Connect, Draw, Erase };
+enum class ETrafficTool : uint8 { Edit, Connect, Draw, Erase };
 
 /** Editor de carriles: las cuatro herramientas, sus datos y lo que se pinta en la vista. El modo le pasa el raton y el teclado. */
 class STrafficNetworkPanel : public SCompoundWidget
@@ -30,8 +30,8 @@ public:
 
 	// ---- Raton y teclado (los llama el modo) ----
 	void Hover(const FVector& Origin, const FVector& Direction);
-	bool Press(const FVector& Origin, const FVector& Direction, bool bDoubleClick);
-	void Drag(const FVector& Origin, const FVector& Direction);
+	bool Press(const FVector& Origin, const FVector& Direction, bool bDoubleClick, bool bCtrl);
+	void Drag(const FVector& Origin, const FVector& Direction, bool bShift);
 	void Release(const FVector& Origin, const FVector& Direction);
 	bool Key(const FKey& Key, bool bCtrl);
 	void RenderTools(const FSceneView* View, FPrimitiveDrawInterface* PDI) const;
@@ -45,6 +45,7 @@ private:
 	enum class EColorMode : uint8 { Kind, Speed, Faults };
 	using FItem = TSharedPtr<int32>;
 	struct FUndo { int32 Lane; FTrafficLaneInfo Info; };
+	enum class EPart : uint8 { None, Anchor, In, Out };
 
 	// ---- Lectura y dibujo ----
 	void Redraw();
@@ -69,7 +70,6 @@ private:
 	void Undo();
 	void AfterEdit(const FText& Message);
 	void SaveEdits();
-	void Smooth();
 	float FloorZ(const FVector& P, float Default) const;
 	bool Ground(const FVector& Origin, const FVector& Direction, FVector& Out) const;
 	/** Carril y punto de su linea mas cercanos al raton (en la pantalla). */
@@ -79,12 +79,26 @@ private:
 	FVector LinkMark(int32 From, int32 To) const;
 	/** Extremo de carril a menos de MaxCm de P: bStart busca comienzos, si no finales. */
 	int32 EndNear(const FVector& P, bool bStart, float MaxCm, int32 Except) const;
-	/** Cuanto se mueve cada punto de cada carril al arrastrar el punto Point del carril Lane (1 = lo mismo que el raton). */
-	void GatherWeights(int32 Lane, int32 Point, TMap<int32, TArray<float>>& Out) const;
-	int32 NearestControl(int32 Lane, const FVector& P) const;
-	void MoveBegin(int32 Lane, int32 Point);
-	void MoveTo(const FVector& Total);
-	void MoveEnd();
+	// Curva del carril elegido
+	bool EnsureCurve(int32 Lane);
+	/** Rehace un tramo (pegado al suelo) y el carril entero a partir de su curva. */
+	void RefreshSegment(int32 Lane, int32 Seg);
+	void RebuildLane(int32 Lane);
+	void TouchAnchor(int32 Lane, int32 Anchor);
+	float HeightOver(int32 Lane) const;
+	EPart PartUnder(const FVector& Origin, const FVector& Direction, int32& OutAnchor) const;
+	/** Carriles cuya punta coincide con ese extremo: (carril, es su comienzo). */
+	void Joined(int32 Lane, bool bEnd, TArray<TPair<int32, bool>>& Out) const;
+	void Neighbours(int32 Lane, const FVector& Near, TArray<int32>& Out) const;
+	/** Desplaza una punta de un carril, cada vez menos hacia dentro. */
+	void ShiftEnd(int32 Lane, bool bStart, const FVector& Delta, float Reach);
+	void BeginPart(int32 Lane, int32 Anchor, EPart Part, const FVector& Grab);
+	void MovePart(const FVector& Total, bool bShift);
+	void EndPart();
+	void InsertPoint(int32 Lane, int32 Seg, double T);
+	void RemovePoint();
+	void SmoothPoint();
+	void Refit(float Factor);
 	void Connect(int32 From, int32 To);
 	void Disconnect(int32 From, int32 To);
 	void FinishDrawing();
@@ -99,7 +113,7 @@ private:
 	FString Filter;
 	FText Status;
 	EColorMode Mode = EColorMode::Kind;
-	ETrafficTool Tool = ETrafficTool::Move;
+	ETrafficTool Tool = ETrafficTool::Edit;
 
 	int32 Selected = INDEX_NONE;
 	int32 HoverLane = INDEX_NONE;
@@ -108,30 +122,31 @@ private:
 	int32 HoverTo = INDEX_NONE;
 	FVector CursorGround = FVector::ZeroVector;
 	bool bCursorOnGround = false;
-	TMap<int32, TArray<float>> HoverWeights;
+	EPart HoverPart = EPart::None;
+	int32 HoverAnchor = INDEX_NONE;
+	int32 ActiveAnchor = INDEX_NONE;
 
 	TArray<TArray<FUndo>> UndoStack;
 	bool bSavedSinceUndo = false;
 
-	// Mover
+	// Arrastrar un punto o un tirador
 	bool bDragging = false;
+	EPart DragPart = EPart::None;
 	int32 DragLane = INDEX_NONE;
-	int32 DragPoint = INDEX_NONE;
+	int32 DragAnchor = INDEX_NONE;
 	FVector DragGrab = FVector::ZeroVector;
 	FVector DragTotal = FVector::ZeroVector;
-	TMap<int32, TArray<float>> DragWeights;
-	TMap<int32, TArray<FVector>> DragStart;
-	TMap<int32, TArray<float>> DragFloor;
+	float FitTolerance = 25.f;
 	// Conectar
 	int32 ConnectFrom = INDEX_NONE;
 	// Dibujar
 	TArray<FVector> Drawing;
 
-	float SoftRadius = 40.f;
 	bool bShow = true;
 	bool bLinks = true;
 	bool bThrough = false;
 	bool bOnlyFaulty = false;
 	bool bStickToFloor = true;
 	bool bMoveNeighbours = false;
+
 };

@@ -27,6 +27,9 @@ struct FPhaseIssue
 
 namespace PhaseModel
 {
+	/** El usuario ya ha cambiado las fases desde que se abrio el mapa. */
+	extern bool bTouchedByUser;
+
 	bool IsPhaseTag(const FName& Tag);
 	TArray<FName> PhasesOf(const AActor& Actor);
 	/** Carpeta del IFC (o grupo de mallas) de la que viene: /Game/IFC/<esto>/... */
