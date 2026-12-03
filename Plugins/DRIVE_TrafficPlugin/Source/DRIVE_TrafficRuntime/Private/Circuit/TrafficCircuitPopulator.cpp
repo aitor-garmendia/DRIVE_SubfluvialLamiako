@@ -748,6 +748,47 @@ void ATrafficCircuitPopulator::RecoverCrashedCars()
 	}
 }
 
+bool ATrafficCircuitPopulator::IsSpotFree(const ASplineRoad* Road, float S, float FrontCm, float BackCm, const ATrafficCar* Ignore) const
+{
+	UWorld* W = GetWorld();
+	if (!W || !Road || !Road->Spline)
+	{
+		return false;
+	}
+	const FVector P = Road->Spline->GetLocationAtDistanceAlongSpline(S, ESplineCoordinateSpace::World);
+	const FVector Dir = Road->Spline->GetDirectionAtDistanceAlongSpline(S, ESplineCoordinateSpace::World).GetSafeNormal2D();
+	const FVector Side(-Dir.Y, Dir.X, 0.0);
+	// Posiciones de ahora mismo, no la rejilla del registro: en un mismo fotograma pueden salir muchos coches.
+	if (const UTrafficVehicleRegistrySubsystem* Registry = UTrafficVehicleRegistrySubsystem::Get(this))
+	{
+		for (const ATrafficCar* O : Registry->GetAllCars())
+		{
+			if (!IsValid(O) || O == Ignore || O->IsHidden())
+			{
+				continue;
+			}
+			const FVector D = O->GetActorLocation() - P;
+			if (FMath::Abs(D.Z) > 400.0)
+			{
+				continue;
+			}
+			const double Along = FVector::DotProduct(D, Dir);
+			// Por el carril de al lado pasa; atravesado o a menos de un coche, no.
+			if ((Along > -BackCm && Along < FrontCm && FMath::Abs(FVector::DotProduct(D, Side)) < 230.0) || D.SizeSquared2D() < FMath::Square(300.0))
+			{
+				return false;
+			}
+		}
+	}
+	// Lo demas que se mueve (otros vehiculos, personas).
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(TrafficSpot), false, Ignore);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_Vehicle);
+	Objects.AddObjectTypesToQuery(ECC_Pawn);
+	return !W->OverlapAnyTestByObjectType(P + FVector(0, 0, 110.f), Dir.Rotation().Quaternion(), Objects,
+		FCollisionShape::MakeBox(FVector(280.f, 110.f, 70.f)), Params);
+}
+
 bool ATrafficCircuitPopulator::PlaceInFreeLane(ATrafficCar* Car, float* OutS)
 {
 	// Hueco libre en un carril normal (lejos de los demas coches).
@@ -773,7 +814,7 @@ bool ATrafficCircuitPopulator::PlaceInFreeLane(ATrafficCar* Car, float* OutS)
 		{
 			Registry->QueryCarsInRadius(P, 2500.f, Near);
 		}
-		if (Near.Num() > 0)
+		if (Near.Num() > 0 || !IsSpotFree(Road, S, 2500.f, 2500.f, Car))
 		{
 			continue;
 		}
@@ -918,6 +959,15 @@ void ATrafficCircuitPopulator::FeedSources()
 	};
 	if (SourceNextTime.Num() != Sources.Num())
 	{
+		// Un carril al que ya llegan coches (se ha conectado en el editor) no es una entrada; y uno corto que acaba la red es una salida.
+		for (TActorIterator<ASplineRoad> It(W); It; ++It)
+		{
+			for (FTrafficCircuitSource& Src : Sources)
+			{
+				const bool bExitOnly = It->bOpenEnd && It->NextRoads.IsEmpty() && It->Spline && It->Spline->GetSplineLength() < 3000.f && *It == Src.Lane && !It->bIsForcedMergeLane;
+				if (Src.Lane && (It->NextRoads.Contains(Src.Lane) || bExitOnly)) { Src.VehPerHour = 0.f; }
+			}
+		}
 		SourceNextTime.SetNum(Sources.Num());
 		for (int32 i = 0; i < Sources.Num(); ++i)
 		{
@@ -950,7 +1000,7 @@ void ATrafficCircuitPopulator::FeedSources()
 				bFree = false;
 			}
 		}
-		if (!bFree)
+		if (!bFree || !IsSpotFree(Lane, S, 1500.f, 1000.f))
 		{
 			SourceNextTime[i] = Now + 0.5;
 			continue;
@@ -1003,6 +1053,14 @@ void ATrafficCircuitPopulator::Populate()
 		}
 	}
 
+	if (Slots.IsEmpty() && PopulateRetries++ < 15)
+	{
+		// El nivel de trafico se carga aparte y en un mapa pesado sus carriles pueden no estar aun a la vista.
+		FTimerHandle Retry;
+		GetWorldTimerManager().SetTimer(Retry, this, &ATrafficCircuitPopulator::Populate, 2.f, false);
+		return;
+	}
+
 	FRandomStream Rng(RandomSeed);
 	for (int32 i = Slots.Num() - 1; i > 0; --i)
 	{
@@ -1010,11 +1068,17 @@ void ATrafficCircuitPopulator::Populate()
 	}
 
 	int32 Spawned = 0;
+	int32 Busy = 0;
 	for (const FSlot& Slot : Slots)
 	{
 		if (Spawned >= NumCars)
 		{
 			break;
+		}
+		if (!IsSpotFree(Slot.Road, Slot.S, 1200.f, 1200.f))
+		{
+			++Busy;
+			continue;
 		}
 		const FTransform T(
 			Slot.Road->Spline->GetRotationAtDistanceAlongSpline(Slot.S, ESplineCoordinateSpace::World),
@@ -1037,5 +1101,5 @@ void ATrafficCircuitPopulator::Populate()
 		++Spawned;
 	}
 
-	UE_LOG(LogTrafficPopulator, Display, TEXT("Circuito: %d coches generados (%d huecos posibles)."), Spawned, Slots.Num());
+	UE_LOG(LogTrafficPopulator, Display, TEXT("Circuito: %d coches generados (%d huecos posibles, %d ya ocupados)."), Spawned, Slots.Num(), Busy);
 }

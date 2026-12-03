@@ -1,4 +1,5 @@
 #include "Subsystems/TrafficPlayerSubsystem.h"
+#include "Subsystems/TrafficCameraSubsystem.h"
 #include "Subsystems/TrafficVehicleRegistrySubsystem.h"
 #include "Objects/TrafficCar.h"
 #include "Objects/SplineRoad.h"
@@ -96,7 +97,7 @@ void UTrafficPlayerSubsystem::Tick(float DeltaTime)
 	{
 		ToggleFreeCamera();
 	}
-	if (FreePawn && PC->GetPawn() == FreePawn)
+	if (FreePawn && PC->GetPawn() == FreePawn && !UTrafficCameraSubsystem::IsEnabled())
 	{
 		if (UFloatingPawnMovement* Move = Cast<UFloatingPawnMovement>(FreePawn->GetMovementComponent()))
 		{

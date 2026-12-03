@@ -899,6 +899,10 @@ namespace CircuitES
 		E->TryGetObjectField(TEXT("pts"), Pts);
 		E->TryGetObjectField(TEXT("next"), Next);
 		E->TryGetObjectField(TEXT("props"), Props);
+		const TSharedPtr<FJsonObject>* Merges = nullptr;
+		E->TryGetObjectField(TEXT("incorporaciones"), Merges);
+		const TSharedPtr<FJsonObject>* Sides = nullptr;
+		E->TryGetObjectField(TEXT("vecinos"), Sides);
 		for (const TSharedPtr<FJsonValue>& V : Pieces)
 		{
 			const TSharedPtr<FJsonObject> O = V->AsObject();
@@ -915,6 +919,19 @@ namespace CircuitES
 				O->SetArrayField(TEXT("next"), *A);
 				O->SetArrayField(TEXT("next_w"), {});
 				++NNext;
+			}
+			if (Sides && (*Sides)->TryGetArrayField(Id, A) && A->Num() == 2)
+			{
+				const FString Left = (*A)[0]->AsString(), Right = (*A)[1]->AsString();
+				if (Left.IsEmpty()) { O->RemoveField(TEXT("left")); } else { O->SetStringField(TEXT("left"), Left); }
+				if (Right.IsEmpty()) { O->RemoveField(TEXT("right")); } else { O->SetStringField(TEXT("right"), Right); }
+				O->SetStringField(TEXT("side"), Right.IsEmpty() ? TEXT("RightMost") : (Left.IsEmpty() ? TEXT("LeftMost") : TEXT("Middle")));
+			}
+			FString Merge;
+			if (Merges && (*Merges)->TryGetStringField(Id, Merge))
+			{
+				if (Merge.IsEmpty()) { O->RemoveField(TEXT("merge_target")); }
+				else { O->SetStringField(TEXT("merge_target"), Merge); }
 			}
 			if (Props && (*Props)->TryGetObjectField(Id, P))
 			{
@@ -974,6 +991,24 @@ namespace CircuitES
 			}
 			O->SetArrayField(TEXT("entries"), Entries);
 			O->SetArrayField(TEXT("exits"), Exits);
+		}
+		// Cruces: carriles que han dejado de serlo (ahora siguen o se incorporan sin control de paso).
+		const TSet<FString> Free = Names(TEXT("sin_cruce"));
+		if (Free.Num())
+		{
+			for (const TSharedPtr<FJsonValue>& V : Doc->GetArrayField(TEXT("cruces")))
+			{
+				const TSharedPtr<FJsonObject> O = V->AsObject();
+				TArray<TSharedPtr<FJsonValue>> Keep = O->GetArrayField(TEXT("entries"));
+				Keep.RemoveAll([&Free](const TSharedPtr<FJsonValue>& X) { return Free.Contains(X->AsObject()->GetStringField(TEXT("lane"))); });
+				O->SetArrayField(TEXT("entries"), Keep);
+				Keep = O->GetArrayField(TEXT("exits"));
+				Keep.RemoveAll([&Free](const TSharedPtr<FJsonValue>& X) { return Free.Contains(X->AsString()); });
+				O->SetArrayField(TEXT("exits"), Keep);
+				Keep = O->GetArrayField(TEXT("routes"));
+				Keep.RemoveAll([&Free](const TSharedPtr<FJsonValue>& X) { return Free.Contains(X->AsArray()[0]->AsString()) || Free.Contains(X->AsArray()[1]->AsString()); });
+				O->SetArrayField(TEXT("routes"), Keep);
+			}
 		}
 		// Cruces: recorridos de las entradas cambiadas.
 		if (Routes)

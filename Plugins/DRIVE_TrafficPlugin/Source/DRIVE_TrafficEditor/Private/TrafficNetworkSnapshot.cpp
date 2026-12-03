@@ -128,6 +128,8 @@ void FTrafficNetworkSnapshot::Build(const TArray<ASplineRoad*>& Roads)
 		L.Right = Find(R.RightParallel);
 		L.MergeTarget = Find(R.MergeTargetLane);
 		L.bIntersectionEntry = R.bIsIntersectionApproach;
+		L.bIntersectionExit = R.bIsIntersectionExit;
+		if (L.bIntersectionEntry || L.bIntersectionExit) { L.Junction = R.IntersectionController; }
 		const ASplineRoad* Ring = R.RoundaboutController ? R.RoundaboutController->RingLane : nullptr;
 		L.RingIn = R.bIsRoundaboutApproach ? Find(Ring) : INDEX_NONE;
 		L.RingOut = R.bIsRoundaboutExit ? Find(Ring) : INDEX_NONE;
@@ -157,6 +159,9 @@ void FTrafficNetworkSnapshot::Recheck()
 		L.Faults.Reset();
 		NumLanes += L.bDeleted ? 0 : 1;
 		L.Next.RemoveAll([this](int32 N) { return !Lanes.IsValidIndex(N) || Lanes[N].bDeleted; });
+		// El gris es solo para donde de verdad acaba la red.
+		if (L.Kind == ETrafficLaneKind::OpenEnd && (L.Next.Num() || !L.bOpenEnd)) { L.Kind = ETrafficLaneKind::Normal; }
+		else if (L.Kind == ETrafficLaneKind::Normal && L.bOpenEnd && L.Next.IsEmpty()) { L.Kind = ETrafficLaneKind::OpenEnd; }
 	}
 	for (int32 i = 0; i < Lanes.Num(); ++i)
 	{
@@ -171,6 +176,26 @@ void FTrafficNetworkSnapshot::Recheck()
 		}
 	}
 	FindFaults();
+}
+
+int32 FTrafficNetworkSnapshot::NumJunctionEntries(const ATrafficIntersectionController* Junction) const
+{
+	int32 N = 0;
+	for (const FTrafficLaneInfo& L : Lanes)
+	{
+		N += !L.bDeleted && L.bIntersectionEntry && L.Next.Num() && Junction && L.Junction.Get() == Junction ? 1 : 0;
+	}
+	return N;
+}
+
+void FTrafficNetworkSnapshot::LeaveJunction(int32 Lane)
+{
+	FTrafficLaneInfo& L = Lanes[Lane];
+	L.Junction.Reset();
+	L.bIntersectionEntry = L.bIntersectionExit = false;
+	L.Rule.Reset();
+	L.bJunctionEdited = true;
+	if (L.Kind == ETrafficLaneKind::Approach) { L.Kind = ETrafficLaneKind::Normal; }
 }
 
 void FTrafficNetworkSnapshot::FindFaults()
@@ -226,7 +251,8 @@ void FTrafficNetworkSnapshot::FindFaults()
 		}
 		const auto CheckSide = [this, i, &L](int32 Side, bool bLeft)
 		{
-			if (!Lanes.IsValidIndex(Side) || Lanes[Side].bDeleted)
+			// El destino de una incorporacion no es un vecino de ida y vuelta.
+			if (!Lanes.IsValidIndex(Side) || Lanes[Side].bDeleted || Side == L.MergeTarget)
 			{
 				return;
 			}
@@ -307,6 +333,144 @@ int32 FTrafficNetworkSnapshot::AddLane(const TArray<FVector>& Control, float Lim
 	New.MarkAll();
 	Resample(New);
 	return Lanes.Add(MoveTemp(New));
+}
+
+void FTrafficNetworkSnapshot::SplitGroup(int32 Lane, float S, TMap<int32, float>& Out) const
+{
+	constexpr float Margin = 1000.f;
+	Out.Reset();
+	TArray<int32> Queue = { Lane };
+	FVector P, Dir;
+	AtDistance(Lane, S, P, Dir);
+	Out.Add(Lane, S);
+	for (int32 q = 0; q < Queue.Num(); ++q)
+	{
+		const FTrafficLaneInfo& L = Lanes[Queue[q]];
+		for (const int32 Side : { L.Left, L.Right })
+		{
+			if (!Lanes.IsValidIndex(Side) || Out.Contains(Side) || Side == L.MergeTarget)
+			{
+				continue;
+			}
+			const FTrafficLaneInfo& O = Lanes[Side];
+			if (O.bDeleted || O.bClosed || O.IsRing() || O.bIntersectionEntry || O.Kind == ETrafficLaneKind::Merge)
+			{
+				continue;
+			}
+			float OS = 0.f;
+			const FVector Q = NearestOnLane(Side, P, &OS);
+			FVector OP, OD;
+			AtDistance(Side, OS, OP, OD);
+			if (OS > Margin && O.LengthCm - OS > Margin && FVector::Dist(P, Q) < 2500.f && FVector::DotProduct(Dir, OD) > 0.8)
+			{
+				Out.Add(Side, OS);
+				Queue.Add(Side);
+			}
+		}
+	}
+}
+
+TArray<int32> FTrafficNetworkSnapshot::SplitTouches(const TMap<int32, float>& Group) const
+{
+	TArray<int32> Out;
+	for (int32 i = 0; i < Lanes.Num(); ++i)
+	{
+		const FTrafficLaneInfo& L = Lanes[i];
+		if (Group.Contains(i) || (!L.bDeleted && (Group.Contains(L.MergeTarget) || Group.Contains(L.Left) || Group.Contains(L.Right)))) { Out.Add(i); }
+	}
+	return Out;
+}
+
+void FTrafficNetworkSnapshot::Split(const TMap<int32, float>& Group, TMap<int32, int32>& OutRest)
+{
+	OutRest.Reset();
+	const int32 NumOld = Lanes.Num();
+	// Quien apunta a cada carril de los que se cortan (antes de cortarlos): en que mitad cae.
+	struct FRef { int32 Lane, To; bool bRest; };
+	TArray<FRef> MergeRefs, LeftRefs, RightRefs;
+	for (int32 i = 0; i < NumOld; ++i)
+	{
+		const FTrafficLaneInfo& L = Lanes[i];
+		if (L.bDeleted) { continue; }
+		const auto Ref = [&](int32 To, const FVector& P, TArray<FRef>& Refs)
+		{
+			if (const float* S = Group.Find(To))
+			{
+				float At = 0.f;
+				NearestOnLane(To, P, &At);
+				Refs.Add({ i, To, At > *S });
+			}
+		};
+		Ref(L.MergeTarget, L.End(), MergeRefs);
+		if (!Group.Contains(i))
+		{
+			Ref(L.Left, L.Mid(), LeftRefs);
+			Ref(L.Right, L.Mid(), RightRefs);
+		}
+	}
+	for (const TPair<int32, float>& G : Group)
+	{
+		const float S = G.Value;
+		// Puntos de control a cada lado, mas el del corte y dos muy cerca: asi los dos tramos llegan con la misma direccion.
+		TArray<FVector> First, Second;
+		FVector P, Before, After, Dir;
+		AtDistance(G.Key, S, P, Dir);
+		AtDistance(G.Key, S - 250.f, Before, Dir);
+		AtDistance(G.Key, S + 250.f, After, Dir);
+		for (const FVector& C : Lanes[G.Key].Control)
+		{
+			float At = 0.f;
+			NearestOnLane(G.Key, C, &At);
+			if (At < S - 400.f) { First.Add(C); }
+			else if (At > S + 400.f) { Second.Add(C); }
+		}
+		First.Append({ Before, P });
+		Second.Insert(After, 0);
+		Second.Insert(P, 0);
+		const int32 New = AddLane(Second, Lanes[G.Key].LimitKmh);
+		OutRest.Add(G.Key, New);
+		FTrafficLaneInfo& A = Lanes[G.Key];
+		FTrafficLaneInfo& B = Lanes[New];
+		B.Next = A.Next;
+		B.MergeTarget = A.MergeTarget;
+		B.RingIn = A.RingIn;
+		B.bOpenEnd = A.bOpenEnd;
+		B.Left = A.Left;
+		B.Right = A.Right;
+		B.Kind = A.Kind == ETrafficLaneKind::Merge ? ETrafficLaneKind::Merge
+			: A.RingIn != INDEX_NONE ? ETrafficLaneKind::RoundaboutLink : ETrafficLaneKind::Normal;
+		if (A.Kind == ETrafficLaneKind::Merge || (A.Kind == ETrafficLaneKind::RoundaboutLink && A.RingOut == INDEX_NONE))
+		{
+			A.Kind = ETrafficLaneKind::Normal;
+		}
+		A.bMergeEdited |= A.MergeTarget != INDEX_NONE;
+		A.bRingEdited |= A.RingIn != INDEX_NONE;
+		A.MergeTarget = A.RingIn = INDEX_NONE;
+		A.bOpenEnd = false;
+		A.Next = { New };
+		A.Control = First;
+		A.DropCurve();
+		Resample(A);
+		A.bEdited = A.bLinksEdited = A.bPropsEdited = A.bSidesEdited = true;
+	}
+	for (const TPair<int32, int32>& R : OutRest)
+	{
+		FTrafficLaneInfo& B = Lanes[R.Value];
+		if (const int32* X = OutRest.Find(B.Left)) { B.Left = *X; }
+		if (const int32* X = OutRest.Find(B.Right)) { B.Right = *X; }
+	}
+	for (const FRef& F : MergeRefs)
+	{
+		if (!F.bRest) { continue; }
+		// Si el que se incorpora tambien se ha cortado, la incorporacion la lleva su segunda mitad.
+		const int32* Rest = OutRest.Find(F.Lane);
+		FTrafficLaneInfo& L = Lanes[Rest ? *Rest : F.Lane];
+		L.MergeTarget = OutRest[F.To];
+		L.bMergeEdited = true;
+		if (Group.Contains(L.Left) || L.Left == F.To) { L.Left = L.MergeTarget; }
+	}
+	for (const FRef& F : LeftRefs) { if (F.bRest && Lanes[F.Lane].Left == F.To) { Lanes[F.Lane].Left = OutRest[F.To]; Lanes[F.Lane].bSidesEdited = true; } }
+	for (const FRef& F : RightRefs) { if (F.bRest && Lanes[F.Lane].Right == F.To) { Lanes[F.Lane].Right = OutRest[F.To]; Lanes[F.Lane].bSidesEdited = true; } }
 }
 
 FVector FTrafficNetworkSnapshot::NearestOnLane(int32 Lane, const FVector& P, float* OutS) const
@@ -501,6 +665,24 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 			Road->Spline->bSplineHasBeenEdited = true;
 			TouchedPts.Add(L.Name);
 		}
+		if (L.bJunctionEdited)
+		{
+			ATrafficIntersectionController* Old = Road->IntersectionController;
+			ATrafficIntersectionController* IC = L.Junction.Get();
+			if (Old && Old != IC)
+			{
+				Old->EntryLanes.Remove(Road);
+				Old->ExitLanes.Remove(Road);
+				Old->AllowedRoutes.RemoveAll([Road](const FIntersectionLaneRoute& X) { return X.EntryLane == Road || X.ExitLane == Road; });
+			}
+			Road->IntersectionController = IC;
+			Road->bIsIntersectionApproach = IC && L.bIntersectionEntry;
+			Road->bIsIntersectionExit = IC && L.bIntersectionExit;
+			if (Road->bIsIntersectionApproach) { IC->EntryLanes.AddUnique(Road); }
+			if (Road->bIsIntersectionExit) { IC->ExitLanes.AddUnique(Road); }
+			if (!IC) { TouchedJunctions.Add(L.Name); }
+			else { TouchedJunctions.Remove(L.Name); }
+		}
 		if (L.bLinksEdited)
 		{
 			Road->NextRoads.Reset();
@@ -546,6 +728,29 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 			Road->bOverrideSpeedLimit = true;
 			Road->bOpenEnd = L.bOpenEnd;
 			TouchedProps.Add(L.Name);
+		}
+		if (L.bSidesEdited)
+		{
+			const auto Side = [this](int32 I) { return Lanes.IsValidIndex(I) && !Lanes[I].bDeleted ? Lanes[I].Actor.Get() : nullptr; };
+			Road->LeftParallel = Side(L.Left);
+			Road->RightParallel = Side(L.Right);
+			// Los que se incorporan apuntan a su destino por la izquierda: no cuentan como carril de la calzada.
+			if (!Road->RightParallel) { Road->LaneSide = ETrafficLaneSide::RightMost; }
+			else { Road->LaneSide = Road->LeftParallel ? ETrafficLaneSide::Middle : ETrafficLaneSide::LeftMost; }
+			TouchedSides.Add(L.Name);
+		}
+		if (L.bMergeEdited)
+		{
+			ASplineRoad* Target = Lanes.IsValidIndex(L.MergeTarget) && !Lanes[L.MergeTarget].bDeleted ? Lanes[L.MergeTarget].Actor.Get() : nullptr;
+			Road->bIsForcedMergeLane = Target != nullptr;
+			Road->MergeTargetLane = Target;
+			if (Target)
+			{
+				// Como las del generador: puede buscar hueco en todo el carril.
+				Road->LeftParallel = Target;
+				Road->MergeDecisionStartCm = Road->Spline->GetSplineLength();
+			}
+			TouchedMerges.Add(L.Name);
 		}
 		if (L.bRingEdited || (L.bEdited && (L.RingIn != INDEX_NONE || L.RingOut != INDEX_NONE)))
 		{
@@ -689,13 +894,17 @@ bool FTrafficNetworkSnapshot::WriteSidecar() const
 			Props->SetObjectField(L.Name, O);
 		}
 	}
-	TSharedPtr<FJsonObject> RingIn = Section(TEXT("glorieta_entradas")), RingOut = Section(TEXT("glorieta_salidas")), Routes = Section(TEXT("rutas"));
+	TSharedPtr<FJsonObject> RingIn = Section(TEXT("glorieta_entradas")), RingOut = Section(TEXT("glorieta_salidas")), Routes = Section(TEXT("rutas")), Merges = Section(TEXT("incorporaciones"));
 	for (const FTrafficLaneInfo& L : Lanes)
 	{
 		if (!L.bDeleted && TouchedRings.Contains(L.Name))
 		{
 			RingIn->SetStringField(L.Name, Lanes.IsValidIndex(L.RingIn) ? Lanes[L.RingIn].Name : FString());
 			RingOut->SetStringField(L.Name, Lanes.IsValidIndex(L.RingOut) ? Lanes[L.RingOut].Name : FString());
+		}
+		if (!L.bDeleted && TouchedMerges.Contains(L.Name))
+		{
+			Merges->SetStringField(L.Name, Lanes.IsValidIndex(L.MergeTarget) ? Lanes[L.MergeTarget].Name : FString());
 		}
 		if (!L.bDeleted && TouchedRoutes.Contains(L.Name))
 		{
@@ -715,7 +924,27 @@ bool FTrafficNetworkSnapshot::WriteSidecar() const
 		RingIn->RemoveField(S);
 		RingOut->RemoveField(S);
 		Routes->RemoveField(S);
+		Merges->RemoveField(S);
 	}
+	TSharedPtr<FJsonObject> Sides = Section(TEXT("vecinos"));
+	for (const FTrafficLaneInfo& L : Lanes)
+	{
+		if (!L.bDeleted && TouchedSides.Contains(L.Name))
+		{
+			const auto Name = [this](int32 I) { return Lanes.IsValidIndex(I) && !Lanes[I].bDeleted ? Lanes[I].Name : FString(); };
+			TArray<TSharedPtr<FJsonValue>> A = { MakeShared<FJsonValueString>(Name(L.Left)), MakeShared<FJsonValueString>(Name(L.Right)) };
+			Sides->SetArrayField(L.Name, A);
+		}
+	}
+	for (const FString& S : Deleted) { Sides->RemoveField(S); }
+	TSet<FString> Free = List(TEXT("sin_cruce"));
+	for (const FTrafficLaneInfo& L : Lanes)
+	{
+		if (!L.bDeleted && L.Junction.IsValid()) { Free.Remove(L.Name); }
+	}
+	for (const FString& S : TouchedJunctions) { Free.Add(S); }
+	for (const FString& S : Deleted) { Free.Remove(S); }
+	SetList(TEXT("sin_cruce"), Free);
 	SetList(TEXT("nuevos"), New);
 	SetList(TEXT("borrados"), Gone);
 	Text.Reset();

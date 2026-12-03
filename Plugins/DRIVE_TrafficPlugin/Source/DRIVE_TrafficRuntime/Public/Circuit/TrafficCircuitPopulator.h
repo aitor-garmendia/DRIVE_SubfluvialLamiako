@@ -73,6 +73,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Traffic|Populator")
 	void Populate();
+	/** Nadie ocupa ese punto del carril, vaya por el carril que vaya: en bifurcaciones y cruces hay carriles uno encima de otro. */
+	bool IsSpotFree(const ASplineRoad* Road, float S, float FrontCm, float BackCm, const ATrafficCar* Ignore = nullptr) const;
+	int32 PopulateRetries = 0;
 
 protected:
 	virtual void BeginPlay() override;

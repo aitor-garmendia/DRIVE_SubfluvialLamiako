@@ -106,6 +106,21 @@ private:
 	/** Anillo a menos de MaxCm de P. */
 	int32 RingNear(const FVector& P, float MaxCm, FVector& OutPoint) const;
 	void Disconnect(int32 From, int32 To);
+	enum class EEnd : uint8 { Continue, Merge, Out };
+	EEnd EndOf(int32 Lane) const;
+	void SetEnd(EEnd End);
+	/** Incorporacion a mitad de un carril: por Point. Con hueco, crea el tramo que se le arrima. */
+	void ConnectMerge(int32 From, int32 To, const FVector& Point, bool bNewStretch = false);
+	/** Arrastrando desde mitad de un carril: es un desvio si el carril ya sigue, o si desde su final no se llega. */
+	bool IsDiverge(int32 From, const FVector& FromPoint, int32 To, const FVector& ToPoint) const;
+	/** Corta el carril (y los de al lado) en FromPoint y une el corte con To. */
+	void Diverge(int32 From, const FVector& FromPoint, int32 To, const FVector& ToPoint);
+	/** Carril al lado del final de este, para incorporarse. */
+	int32 MergeCandidate(int32 Lane) const;
+	/** Tras quitar entradas o incorporar: un cruce al que le queda una entrada ya no cruza nada y sus carriles pasan a normales. */
+	void TidyJunctions(const TArray<int32>& InLanes, bool bForce = false);
+	/** Los carriles del cruce del carril elegido dejan de ceder el paso. */
+	void RemoveJunction();
 	void FinishDrawing();
 	void Erase(int32 Lane);
 

@@ -3,6 +3,7 @@
 #include "Objects/SplineRoad.h"
 #include "Subsystems/TrafficViewSubsystem.h"
 #include "Components/LineBatchComponent.h"
+#include "Components/TrafficIntersectionController.h"
 #include "Editor.h"
 #include "EditorViewportClient.h"
 #include "Engine/World.h"
@@ -19,6 +20,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SExpandableArea.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Text/STextBlock.h"
@@ -31,6 +33,30 @@ namespace
 {
 	const FVector Up(0.f, 0.f, 50.f);
 	constexpr double PickDegrees = 1.6;
+
+	FLinearColor KindColor(ETrafficLaneKind K)
+	{
+		switch (K)
+		{
+		case ETrafficLaneKind::Merge: return FLinearColor(0.8f, 0.1f, 0.9f);
+		case ETrafficLaneKind::Approach: return FLinearColor(1.f, 0.55f, 0.05f);
+		case ETrafficLaneKind::RoundaboutRing: return FLinearColor(1.f, 0.9f, 0.05f);
+		case ETrafficLaneKind::RoundaboutLink: return FLinearColor(0.75f, 0.8f, 0.1f);
+		case ETrafficLaneKind::OpenEnd: return FLinearColor(0.5f, 0.5f, 0.5f);
+		default: return FLinearColor(0.05f, 0.45f, 1.f);
+		}
+	}
+
+	TSharedRef<SWidget> Legend(ETrafficLaneKind K, const FText& Text)
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 8.f, 0.f)
+			[
+				SNew(SBox).WidthOverride(22.f).HeightOverride(8.f)
+				[ SNew(SImage).Image(FAppStyle::GetBrush("WhiteBrush")).ColorAndOpacity(KindColor(K)) ]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center) [ SNew(STextBlock).AutoWrapText(true).Text(Text) ];
+	}
 
 	const TCHAR* KindName(ETrafficLaneKind K)
 	{
@@ -211,24 +237,40 @@ void STrafficNetworkPanel::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8.f, 4.f))
+					+ SWrapBox::Slot().VAlign(VAlign_Center) [ SNew(STextBlock).Text(LOCTEXT("EndLabel", "Al final:")) ]
 					+ SWrapBox::Slot()
 					[
-						SNew(SCheckBox).ToolTipText(LOCTEXT("OpenTip", "Los coches desaparecen al llegar al final de este carril"))
-						.IsChecked_Lambda([this] { return Alive(Selected) && Net.Lanes[Selected].bOpenEnd ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-						.OnCheckStateChanged_Lambda([this](ECheckBoxState S)
-						{
-							if (Alive(Selected) && CanEdit())
-							{
-								PushUndo({ Selected });
-								Net.Lanes[Selected].bOpenEnd = S == ECheckBoxState::Checked;
-								Net.Lanes[Selected].bPropsEdited = true;
-								AfterEdit(LOCTEXT("OpenSet", "Final del carril cambiado."));
-							}
-						})
-						[ SNew(STextBlock).Text(LOCTEXT("Open", "La red acaba aquí")) ]
+						SNew(SSegmentedControl<EEnd>)
+						.Value_Lambda([this] { return EndOf(Selected); })
+						.OnValueChanged_Lambda([this](EEnd V) { SetEnd(V); })
+						+ SSegmentedControl<EEnd>::Slot(EEnd::Continue).Text(LOCTEXT("EndCont", "Sigue")).ToolTip(LOCTEXT("EndContTip", "Sigue por los carriles con los que está conectado"))
+						+ SSegmentedControl<EEnd>::Slot(EEnd::Merge).Text(LOCTEXT("EndMerge", "Se incorpora")).ToolTip(LOCTEXT("EndMergeTip", "El carril se acaba: los coches tienen que meterse en el de al lado"))
+						+ SSegmentedControl<EEnd>::Slot(EEnd::Out).Text(LOCTEXT("EndOut", "Acaba la red")).ToolTip(LOCTEXT("EndOutTip", "Los coches desaparecen al llegar al final"))
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton).Text(LOCTEXT("NoJunction", "Quitar cruce")).ToolTipText(LOCTEXT("NoJunctionTip", "Los carriles de este cruce pasan a normales: los coches siguen sin ceder el paso"))
+						.Visibility_Lambda([this] { return Alive(Selected) && Net.Lanes[Selected].Junction.IsValid() ? EVisibility::Visible : EVisibility::Collapsed; })
+						.OnClicked_Lambda([this] { RemoveJunction(); return FReply::Handled(); })
 					]
 					+ SWrapBox::Slot() [ SNew(SButton).Text(LOCTEXT("Focus", "Ir al carril")).OnClicked_Lambda([this] { FocusLane(Selected); return FReply::Handled(); }) ]
 				]
+			]
+		]
+		// ---- Colores ----
+		+ SVerticalBox::Slot().AutoHeight().Padding(6.f, 2.f)
+		[
+			SNew(SExpandableArea).AreaTitle(LOCTEXT("LegendTitle", "Qué significa cada color"))
+			.Visibility_Lambda([this] { return Mode == EColorMode::Kind ? EVisibility::Visible : EVisibility::Collapsed; })
+			.BodyContent()
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.f, 2.f) [ Legend(ETrafficLaneKind::Normal, LOCTEXT("LgNormal", "Carril normal")) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.f, 2.f) [ Legend(ETrafficLaneKind::Approach, LOCTEXT("LgCross", "Cruce: se llega a él y se elige por dónde seguir, cediendo el paso")) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.f, 2.f) [ Legend(ETrafficLaneKind::Merge, LOCTEXT("LgMerge", "Incorporación: el carril se acaba y hay que meterse en el de al lado")) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.f, 2.f) [ Legend(ETrafficLaneKind::RoundaboutRing, LOCTEXT("LgRing", "Anillo de glorieta")) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.f, 2.f) [ Legend(ETrafficLaneKind::RoundaboutLink, LOCTEXT("LgLink", "Entrada o salida de glorieta")) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(4.f, 2.f) [ Legend(ETrafficLaneKind::OpenEnd, LOCTEXT("LgOut", "Final de la red: los coches desaparecen")) ]
 			]
 		]
 		// ---- Lista y fallos ----
@@ -314,7 +356,7 @@ FText STrafficNetworkPanel::Hint() const
 	{
 	case ETrafficTool::Connect:
 		return ConnectFrom != INDEX_NONE ? LOCTEXT("HConnect2", "Suelta sobre el carril al que debe seguir.")
-			: LOCTEXT("HConnect", "Arrastra de un carril al siguiente. Clic en una marca blanca para quitar esa conexión.");
+			: LOCTEXT("HConnect", "Arrastra de un carril al siguiente. Desde mitad de un carril que sigue: desvío. Clic en una marca blanca: quitar esa conexión.");
 	case ETrafficTool::Draw:
 		return Drawing.Num() ? LOCTEXT("HDraw2", "Sigue marcando. Intro: terminar. Retroceso: quitar el último. Esc: cancelar.")
 			: LOCTEXT("HDraw", "Marca el carril clic a clic. Si empiezas o acabas junto a otro, se unen.");
@@ -426,15 +468,7 @@ FLinearColor STrafficNetworkPanel::LaneColor(const FTrafficLaneInfo& L) const
 	{
 		return UTrafficViewSubsystem::SpeedColor((L.LimitKmh - 20.f) / 80.f);
 	}
-	switch (L.Kind)
-	{
-	case ETrafficLaneKind::Merge: return FLinearColor(0.8f, 0.1f, 0.9f);
-	case ETrafficLaneKind::Approach: return FLinearColor(1.f, 0.55f, 0.05f);
-	case ETrafficLaneKind::RoundaboutRing: return FLinearColor(1.f, 0.9f, 0.05f);
-	case ETrafficLaneKind::RoundaboutLink: return FLinearColor(0.75f, 0.8f, 0.1f);
-	case ETrafficLaneKind::OpenEnd: return FLinearColor(0.5f, 0.5f, 0.5f);
-	default: return FLinearColor(0.05f, 0.45f, 1.f);
-	}
+	return KindColor(L.Kind);
 }
 
 FVector STrafficNetworkPanel::LinkMark(int32 From, int32 To) const
@@ -444,6 +478,10 @@ FVector STrafficNetworkPanel::LinkMark(int32 From, int32 To) const
 	if (B.Points.Num() < 2)
 	{
 		return B.Start();
+	}
+	if (Net.Lanes[From].MergeTarget == To)
+	{
+		return FMath::Lerp(Net.Lanes[From].End(), Net.NearestOnLane(To, Net.Lanes[From].End()), 0.5);
 	}
 	if (B.Kind == ETrafficLaneKind::RoundaboutRing)
 	{
@@ -716,6 +754,7 @@ bool STrafficNetworkPanel::LinkUnder(const FVector& Origin, const FVector& Direc
 			if (!Net.Lanes[i].IsRing()) { Try(i, N); }
 		}
 		if (Alive(Net.Lanes[i].RingOut)) { Try(Net.Lanes[i].RingOut, i); }
+		if (Alive(Net.Lanes[i].MergeTarget)) { Try(i, Net.Lanes[i].MergeTarget); }
 	}
 	return OutFrom != INDEX_NONE;
 }
@@ -917,7 +956,8 @@ void STrafficNetworkPanel::Release(const FVector& Origin, const FVector& Directi
 		HoverLane = LaneUnder(Origin, Direction, HoverPoint);
 		if (HoverLane != INDEX_NONE && HoverLane != From)
 		{
-			Connect(From, HoverLane, Net.Lanes[From].IsRing() ? ConnectPoint : HoverPoint);
+			if (IsDiverge(From, ConnectPoint, HoverLane, HoverPoint)) { Diverge(From, ConnectPoint, HoverLane, HoverPoint); }
+			else { Connect(From, HoverLane, Net.Lanes[From].IsRing() ? ConnectPoint : HoverPoint); }
 		}
 	}
 }
@@ -1541,6 +1581,24 @@ void STrafficNetworkPanel::Connect(int32 From, int32 To, const FVector& RingPoin
 		Status = LOCTEXT("RingFirst", "Ese carril entra en una glorieta: quita antes esa conexión.");
 		return;
 	}
+	// Soltado a mitad del carril, lejos de su comienzo: es una incorporacion.
+	// Tambien si los dos van a la par y el otro empieza justo al lado: unirlos por el comienzo seria un giro en seco.
+	const FVector ToStart = B.Start() - A.End();
+	const bool bBeside = ToStart.Size() > 60.f && A.Points.Num() > 1
+		&& FVector::DotProduct(ToStart.GetSafeNormal(), (A.Points.Last() - A.Points[A.Points.Num() - 2]).GetSafeNormal()) < 0.7;
+	if (!A.bIntersectionEntry && (ToStart.Size() > 1500.f || bBeside) && FVector::Dist(RingPoint, B.Start()) > 1000.f)
+	{
+		ConnectMerge(From, To, RingPoint, FVector::Dist(RingPoint, A.End()) > 2000.f);
+		return;
+	}
+	if (Net.Lanes[From].MergeTarget != INDEX_NONE)
+	{
+		const int32 Keep = Selected;
+		Selected = From;
+		SetEnd(EEnd::Continue);
+		Selected = Keep;
+		// Las referencias siguen valiendo: no se han anadido carriles.
+	}
 	if (A.bIntersectionEntry)
 	{
 		PushUndo({ From, To });
@@ -1569,7 +1627,7 @@ void STrafficNetworkPanel::Connect(int32 From, int32 To, const FVector& RingPoin
 	const FVector D1 = (B.Points[FMath::Min(1, B.Points.Num() - 1)] - B.Points[0]).GetSafeNormal();
 	if (FVector::DotProduct(D0, (P1 - P0).GetSafeNormal()) < -0.2)
 	{
-		Status = LOCTEXT("Behind", "El segundo carril empieza detrás del final del primero: los coches tendrían que dar la vuelta.");
+		Status = LOCTEXT("Behind", "El segundo empieza detrás del final del primero: los coches tendrían que dar la vuelta. ¿Es al revés? Arrastra desde el segundo.");
 		return;
 	}
 	TArray<FVector> C;
@@ -1619,10 +1677,11 @@ int32 STrafficNetworkPanel::RingNear(const FVector& P, float MaxCm, FVector& Out
 
 void STrafficNetworkPanel::ConnectRing(int32 Ring, int32 Lane, bool bIn, const FVector& RingPoint)
 {
+	bool bOuter = false;
 	if (!bIn)
 	{
 		// Se sale siempre por el carril exterior del anillo.
-		for (int32 Guard = 0; Guard < 4 && Alive(Net.Lanes[Ring].OuterRing); ++Guard) { Ring = Net.Lanes[Ring].OuterRing; }
+		for (int32 Guard = 0; Guard < 4 && Alive(Net.Lanes[Ring].OuterRing); ++Guard) { Ring = Net.Lanes[Ring].OuterRing; bOuter = true; }
 	}
 	if (bIn && Net.Lanes[Lane].RingIn != INDEX_NONE)
 	{
@@ -1736,13 +1795,326 @@ void STrafficNetworkPanel::ConnectRing(int32 Ring, int32 Lane, bool bIn, const F
 	}
 	AfterEdit(FText::Format(bIn ? LOCTEXT("RampIn", "Entrada a la glorieta creada ({0} m).{1}") : LOCTEXT("RampOut", "Salida de la glorieta creada ({0} m).{1}"),
 		FMath::RoundToInt(Net.Lanes[New].LengthCm / 100.f), bMoved ? LOCTEXT("RampMoved", " La he colocado donde el giro es suave: puedes deslizarla por el anillo.") : FText::GetEmpty()));
+	if (bOuter) { Status = FText::Format(LOCTEXT("RampOuter", "{0} Sale del anillo exterior: los coches de dentro se pasan a él antes de salir."), Status); }
 	Select(New, false);
+}
+
+STrafficNetworkPanel::EEnd STrafficNetworkPanel::EndOf(int32 Lane) const
+{
+	if (!Alive(Lane)) { return EEnd::Continue; }
+	const FTrafficLaneInfo& L = Net.Lanes[Lane];
+	return Alive(L.MergeTarget) ? EEnd::Merge : (L.bOpenEnd && L.Next.IsEmpty() ? EEnd::Out : EEnd::Continue);
+}
+
+int32 STrafficNetworkPanel::MergeCandidate(int32 Lane) const
+{
+	const FTrafficLaneInfo& L = Net.Lanes[Lane];
+	if (L.Points.Num() < 2) { return INDEX_NONE; }
+	const FVector P = L.End(), Dir = (L.Points.Last() - L.Points[L.Points.Num() - 2]).GetSafeNormal();
+	int32 Best = INDEX_NONE;
+	float BestD = 600.f;
+	for (int32 i = 0; i < Net.Lanes.Num(); ++i)
+	{
+		const FTrafficLaneInfo& O = Net.Lanes[i];
+		if (!Alive(i) || i == Lane || O.IsRing() || O.LengthCm < 1000.f || L.Next.Contains(i)) { continue; }
+		float S = 0.f;
+		const FVector Q = Net.NearestOnLane(i, P, &S);
+		FVector A, D;
+		Net.AtDistance(i, S, A, D);
+		// Al lado, en el mismo sentido y con carril por delante.
+		const float Dist = FVector::Dist2D(Q, P);
+		if (Dist > 100.f && Dist < BestD && FMath::Abs(Q.Z - P.Z) < 200.f && FVector::DotProduct(D, Dir) > 0.85 && O.LengthCm - S > 1000.f)
+		{
+			BestD = Dist;
+			Best = i;
+		}
+	}
+	return Best;
+}
+
+bool STrafficNetworkPanel::IsDiverge(int32 From, const FVector& FromPoint, int32 To, const FVector& ToPoint) const
+{
+	if (!Alive(From) || !Alive(To) || From == To)
+	{
+		return false;
+	}
+	const FTrafficLaneInfo& A = Net.Lanes[From];
+	const FTrafficLaneInfo& B = Net.Lanes[To];
+	if (A.IsRing() || A.bClosed || A.Points.Num() < 2 || B.Points.Num() < 2 || FVector::Dist(FromPoint, A.End()) < 1500.f)
+	{
+		return false;
+	}
+	const FVector T = B.IsRing() || FVector::Dist(ToPoint, B.Start()) > 1500.f ? ToPoint : B.Start();
+	const FVector Dir = (A.Points.Last() - A.Points[A.Points.Num() - 2]).GetSafeNormal();
+	const double FromEnd = FVector::Dist(A.End(), T);
+	if (FromEnd > 60.0 && (FromEnd > 12000.0 || FVector::DotProduct(Dir, (T - A.End()).GetSafeNormal()) < 0.0))
+	{
+		return true;
+	}
+	return (A.Next.Num() || A.RingIn != INDEX_NONE || A.MergeTarget != INDEX_NONE) && FVector::Dist(FromPoint, T) < 0.7 * FromEnd;
+}
+
+void STrafficNetworkPanel::Diverge(int32 From, const FVector& FromPoint, int32 To, const FVector& ToPoint)
+{
+	if (!CanEdit())
+	{
+		return;
+	}
+	if (Net.Lanes[From].bIntersectionEntry)
+	{
+		Status = LOCTEXT("DivergeCross", "Ese carril llega a un cruce: no se puede cortar.");
+		return;
+	}
+	float S = 0.f;
+	Net.NearestOnLane(From, FromPoint, &S);
+	if (S < 1000.f || Net.Lanes[From].LengthCm - S < 1000.f)
+	{
+		Status = LOCTEXT("DivergeEdge", "Demasiado cerca del principio o del final de ese carril.");
+		return;
+	}
+	TMap<int32, float> Group;
+	Net.SplitGroup(From, S, Group);
+	if (Group.Contains(To))
+	{
+		Status = LOCTEXT("DivergeSide", "Ese es el carril de al lado: los coches ya se cambian solos.");
+		return;
+	}
+	const int32 Steps = UndoStack.Num();
+	PushUndo(Net.SplitTouches(Group));
+	const int32 NumOld = Net.Lanes.Num();
+	TMap<int32, int32> Rest;
+	Net.Split(Group, Rest);
+	for (int32 i = NumOld; i < Net.Lanes.Num(); ++i)
+	{
+		FTrafficLaneInfo Before = Net.Lanes[i];
+		Before.bDeleted = true;
+		UndoStack.Last().Add({ i, Before });
+	}
+	Net.Recheck();
+	const FTrafficLaneInfo& B = Net.Lanes[To];
+	const bool bStart = !B.IsRing() && FVector::Dist(ToPoint, B.Start()) < 1500.f;
+	// A un carril por el que ya llegan coches se entra incorporandose, no encima de ellos.
+	if (!B.IsRing() && (!bStart || B.Prev.Num())) { ConnectMerge(From, To, ToPoint, true); }
+	else { Connect(From, To, ToPoint); }
+	if (UndoStack.Num() <= Steps + 1)
+	{
+		// No se puede unir: se deja como estaba, con el motivo a la vista.
+		const FText Why = Status;
+		Undo();
+		Status = Why;
+		return;
+	}
+	// Corte y union son un solo paso al deshacer.
+	TArray<FUndo> One = UndoStack[Steps];
+	for (int32 i = Steps + 1; i < UndoStack.Num(); ++i)
+	{
+		for (const FUndo& U : UndoStack[i])
+		{
+			if (!One.ContainsByPredicate([&U](const FUndo& X) { return X.Lane == U.Lane; })) { One.Add(U); }
+		}
+	}
+	UndoStack.SetNum(Steps);
+	UndoStack.Add(MoveTemp(One));
+	Status = FText::Format(LOCTEXT("Diverged", "Desvío creado: {0} carriles cortados ahí. Sin guardar."), Group.Num());
+}
+
+void STrafficNetworkPanel::ConnectMerge(int32 From, int32 To, const FVector& Point, bool bNewStretch)
+{
+	const FTrafficLaneInfo& A = Net.Lanes[From];
+	const FTrafficLaneInfo& B = Net.Lanes[To];
+	if (A.Points.Num() < 2 || B.Points.Num() < 2)
+	{
+		return;
+	}
+	const FVector End = A.End(), DirA = (A.Points.Last() - A.Points[A.Points.Num() - 2]).GetSafeNormal();
+	float S = 0.f;
+	FVector Q, DirB;
+	const FVector Side = Net.NearestOnLane(To, End, &S);
+	Net.AtDistance(To, S, Q, DirB);
+	const float Lateral = FVector::Dist2D(Side, End);
+	if (FMath::Abs(Side.Z - End.Z) > 400.f)
+	{
+		Status = LOCTEXT("MergeLevel", "Están a distinta altura.");
+		return;
+	}
+	// Ya va al lado y en el mismo sentido: se incorpora desde donde acaba.
+	if (!bNewStretch && Lateral > 60.f && Lateral < 700.f && FVector::DotProduct(DirA, DirB) > 0.9 && !(A.bIntersectionExit && Net.NumJunctionEntries(A.Junction.Get()) > 1))
+	{
+		PushUndo({ From, To });
+		FTrafficLaneInfo& L = Net.Lanes[From];
+		L.MergeTarget = To;
+		L.Kind = ETrafficLaneKind::Merge;
+		L.bMergeEdited = true;
+		if (L.Next.Num()) { L.Next.Reset(); L.bLinksEdited = true; }
+		L.bOpenEnd = false;
+		L.bPropsEdited = true;
+		TidyJunctions({ From, To });
+		AfterEdit(FText::Format(LOCTEXT("MergeSet", "Ahora se incorpora a {0}."), FText::FromString(Net.Lanes[To].Name)));
+		return;
+	}
+	// Con hueco o en angulo: un tramo que se arrima al carril (a 3,3 m) en el punto elegido y se incorpora desde ahi.
+	Net.NearestOnLane(To, Point, &S);
+	FVector At, DirAt;
+	Net.AtDistance(To, S, At, DirAt);
+	const FVector Right = FVector::CrossProduct(FVector::UpVector, DirAt).GetSafeNormal();
+	const double Sign = FVector::DotProduct(End - At, Right) >= 0.0 ? 1.0 : -1.0;
+	const FVector T = At + Right * (Sign * 330.0);
+	const float Gap = FVector::Dist(End, T);
+	if (Gap > 15000.f)
+	{
+		Status = FText::Format(LOCTEXT("MergeFar", "Ese punto está a {0} m: suelta más cerca o dibuja el carril."), FMath::RoundToInt(Gap / 100.f));
+		return;
+	}
+	const FVector To2 = (T - End).GetSafeNormal2D();
+	if (Gap < 500.f || FVector::DotProduct(To2, DirA) < 0.5 || FVector::DotProduct(To2, DirAt) < 0.5)
+	{
+		Status = LOCTEXT("MergeTurn", "Desde ahí habría que girar en seco: suelta más adelante en el carril.");
+		return;
+	}
+	if (B.LengthCm - S < 1500.f)
+	{
+		Status = LOCTEXT("MergeLate", "A ese carril le queda muy poco por delante: suelta más atrás.");
+		return;
+	}
+	TArray<FTrafficAnchor> An;
+	An.SetNum(2);
+	An[0].P = End;
+	An[0].Out = DirA * (Gap / 3.0);
+	An[0].In = -An[0].Out;
+	An[1].P = T;
+	An[1].In = -DirAt * (Gap / 3.0);
+	An[1].Out = -An[1].In;
+	TArray<TArray<FVector>> In;
+	TrafficCurve::Sample(An[0], An[1], 300.f, In.AddDefaulted_GetRef());
+	for (FVector& P : In[0]) { if (bStickToFloor) { P.Z = FloorZ(P, P.Z); } }
+	TArray<FVector> C;
+	TrafficCurve::Flatten(An, In, C);
+	PushUndo({ From, To });
+	const int32 New = Net.AddLane(C, FMath::Min(Net.Lanes[From].LimitKmh, Net.Lanes[To].LimitKmh));
+	{
+		FTrafficLaneInfo Before = Net.Lanes[New];
+		Before.bDeleted = true;
+		UndoStack.Last().Add({ New, Before });
+	}
+	FTrafficLaneInfo& N = Net.Lanes[New];
+	N.Anchors = An;
+	N.Inner = In;
+	N.Kind = ETrafficLaneKind::Merge;
+	N.MergeTarget = To;
+	N.bMergeEdited = true;
+	FTrafficLaneInfo& L = Net.Lanes[From];
+	if (L.MergeTarget != INDEX_NONE)
+	{
+		L.MergeTarget = INDEX_NONE;
+		L.bMergeEdited = true;
+		if (L.Kind == ETrafficLaneKind::Merge) { L.Kind = L.RingOut != INDEX_NONE ? ETrafficLaneKind::RoundaboutLink : ETrafficLaneKind::Normal; }
+	}
+	L.Next.AddUnique(New);
+	L.bLinksEdited = true;
+	L.bOpenEnd = false;
+	L.bPropsEdited = true;
+	TidyJunctions({ To });
+	AfterEdit(FText::Format(LOCTEXT("MergeNew", "Incorporación creada ({0} m)."), FMath::RoundToInt(Net.Lanes[New].LengthCm / 100.f)));
+	Select(New, false);
+}
+
+void STrafficNetworkPanel::TidyJunctions(const TArray<int32>& InLanes, bool bForce)
+{
+	TSet<TWeakObjectPtr<ATrafficIntersectionController>> Junctions;
+	for (const int32 i : InLanes)
+	{
+		if (Net.Lanes.IsValidIndex(i) && Net.Lanes[i].Junction.IsValid()) { Junctions.Add(Net.Lanes[i].Junction); }
+	}
+	const auto Leave = [this](int32 i)
+	{
+		if (UndoStack.Num() && !UndoStack.Last().ContainsByPredicate([i](const FUndo& U) { return U.Lane == i; }))
+		{
+			UndoStack.Last().Add({ i, Net.Lanes[i] });
+		}
+		Net.LeaveJunction(i);
+	};
+	// Lo que se incorpora busca hueco por su cuenta: no espera la orden del cruce.
+	for (const int32 i : InLanes)
+	{
+		if (Alive(i) && Net.Lanes[i].Kind == ETrafficLaneKind::Merge && Net.Lanes[i].Junction.IsValid()) { Leave(i); }
+	}
+	for (const TWeakObjectPtr<ATrafficIntersectionController>& J : Junctions)
+	{
+		if (!bForce && Net.NumJunctionEntries(J.Get()) > 1) { continue; }
+		for (int32 i = 0; i < Net.Lanes.Num(); ++i)
+		{
+			if (Alive(i) && Net.Lanes[i].Junction == J) { Leave(i); }
+		}
+	}
+}
+
+void STrafficNetworkPanel::RemoveJunction()
+{
+	if (!Alive(Selected) || !Net.Lanes[Selected].Junction.IsValid() || !CanEdit())
+	{
+		return;
+	}
+	PushUndo({ Selected });
+	TidyJunctions({ Selected }, true);
+	AfterEdit(LOCTEXT("JunctionGone", "Ya no es un cruce: los coches siguen sin ceder el paso."));
+}
+
+void STrafficNetworkPanel::SetEnd(EEnd End)
+{
+	if (!Alive(Selected) || End == EndOf(Selected) || !CanEdit())
+	{
+		return;
+	}
+	const FTrafficLaneInfo& S = Net.Lanes[Selected];
+	if (S.IsRing() || S.RingIn != INDEX_NONE || (S.bIntersectionEntry && End != EEnd::Merge))
+	{
+		Status = LOCTEXT("EndFixed", "Ese carril acaba en una glorieta o un cruce: quita antes esa conexión.");
+		return;
+	}
+	const int32 Target = End == EEnd::Merge ? MergeCandidate(Selected) : INDEX_NONE;
+	if (End == EEnd::Merge && Target == INDEX_NONE)
+	{
+		Status = LOCTEXT("NoMerge", "No hay ningún carril al lado de su final en el mismo sentido.");
+		return;
+	}
+	if (End == EEnd::Merge && S.bIntersectionExit && Net.NumJunctionEntries(S.Junction.Get()) > 1)
+	{
+		Status = LOCTEXT("MergeExit", "En este carril entran otros cediendo el paso. Con Conectar, arrastra desde su final hasta más adelante en el carril de al lado.");
+		return;
+	}
+	PushUndo({ Selected });
+	FTrafficLaneInfo& L = Net.Lanes[Selected];
+	if (L.MergeTarget != Target || End == EEnd::Merge)
+	{
+		L.MergeTarget = Target;
+		L.bMergeEdited = true;
+	}
+	if (L.Kind == ETrafficLaneKind::Merge || End == EEnd::Merge)
+	{
+		L.Kind = End == EEnd::Merge ? ETrafficLaneKind::Merge : (L.RingOut != INDEX_NONE ? ETrafficLaneKind::RoundaboutLink : ETrafficLaneKind::Normal);
+	}
+	if (End != EEnd::Continue && L.Next.Num())
+	{
+		L.Next.Reset();
+		L.bLinksEdited = true;
+	}
+	L.bOpenEnd = End == EEnd::Out;
+	L.bPropsEdited = true;
+	if (End == EEnd::Merge) { TidyJunctions({ Selected, Target }); }
+	AfterEdit(End == EEnd::Merge ? FText::Format(LOCTEXT("EndM", "Ahora se incorpora a {0}."), FText::FromString(Net.Lanes[Target].Name))
+		: (End == EEnd::Out ? LOCTEXT("EndO", "Ahora la red acaba aquí.") : LOCTEXT("EndC", "Ya no se incorpora ni sale: conéctalo con el carril siguiente.")));
 }
 
 void STrafficNetworkPanel::Disconnect(int32 From, int32 To)
 {
 	if (!Alive(From) || !Alive(To))
 	{
+		return;
+	}
+	if (Net.Lanes[From].MergeTarget == To && !Net.Lanes[From].Next.Contains(To))
+	{
+		Selected = From;
+		SetEnd(EEnd::Continue);
 		return;
 	}
 	PushUndo({ From, To });
@@ -1766,6 +2138,7 @@ void STrafficNetworkPanel::Disconnect(int32 From, int32 To)
 			if (A.RingOut == INDEX_NONE) { A.Kind = ETrafficLaneKind::Normal; }
 		}
 	}
+	TidyJunctions({ From });
 	AfterEdit(FText::Format(LOCTEXT("Unlinked", "{0} ya no sigue por {1}."), FText::FromString(Net.Lanes[From].Name), FText::FromString(Net.Lanes[To].Name)));
 }
 
@@ -1907,6 +2280,7 @@ void STrafficNetworkPanel::Erase(int32 InLane)
 		}
 	}
 	Net.Lanes[InLane].bDeleted = true;
+	TidyJunctions(Touched);
 	AfterEdit(FText::Format(LOCTEXT("Erased", "{0} borrado."), FText::FromString(Net.Lanes[InLane].Name)));
 }
 
@@ -2002,13 +2376,17 @@ void STrafficNetworkPanel::RenderTools(const FSceneView* View, FPrimitiveDrawInt
 				};
 				for (const int32 N : L.Next) { Mark(i, N); }
 				if (Alive(L.RingOut)) { Mark(L.RingOut, i); }
+				if (Alive(L.MergeTarget)) { Mark(i, L.MergeTarget); }
 			}
 		}
 	}
 	if (Alive(ConnectFrom))
 	{
-		const FVector To = Alive(HoverLane) && HoverLane != ConnectFrom ? Net.Lanes[HoverLane].Start() : (bCursorOnGround ? CursorGround : Net.Lanes[ConnectFrom].End());
-		PDI->DrawLine(Net.Lanes[ConnectFrom].End() + Up * 2.f, To + Up * 2.f, FLinearColor(0.15f, 1.f, 0.35f), SDPG_Foreground, 6.f, 0.f, true);
+		const bool bOver = Alive(HoverLane) && HoverLane != ConnectFrom;
+		const bool bMid = bOver && (Net.Lanes[HoverLane].bClosed || FVector::Dist(HoverPoint, Net.Lanes[HoverLane].Start()) > 1500.f);
+		const FVector To = bOver ? (bMid ? HoverPoint : Net.Lanes[HoverLane].Start()) : (bCursorOnGround ? CursorGround : Net.Lanes[ConnectFrom].End());
+		const FVector Origin = bOver && IsDiverge(ConnectFrom, ConnectPoint, HoverLane, HoverPoint) ? ConnectPoint : Net.Lanes[ConnectFrom].End();
+		PDI->DrawLine(Origin + Up * 2.f, To + Up * 2.f, FLinearColor(0.15f, 1.f, 0.35f), SDPG_Foreground, 6.f, 0.f, true);
 	}
 	if (Tool == ETrafficTool::Draw)
 	{
@@ -2116,6 +2494,25 @@ FString STrafficNetworkPanel::TestCommand(const TArray<FString>& A)
 		return FString::Printf(TEXT("giro maximo %.1f grados, final a %.0f cm del anillo"), Max,
 			Alive(L) && Alive(Net.Lanes[L].RingIn) ? FVector::Dist(Net.Lanes[L].End(), Net.NearestOnLane(Net.Lanes[L].RingIn, Net.Lanes[L].End())) : -1.0) + State();
 	}
+	if (A[0] == TEXT("final") && A.Num() >= 3)
+	{
+		Select(Find(A[1]), false);
+		SetEnd(A[2] == TEXT("incorpora") ? EEnd::Merge : (A[2] == TEXT("fin") ? EEnd::Out : EEnd::Continue));
+		return Details().ToString() + State();
+	}
+	if (A[0] == TEXT("desvio") && A.Num() >= 5)
+	{
+		// desvio Desde metros Hasta metros
+		const int32 X = Find(A[1]), Y = Find(A[3]);
+		if (!Alive(X) || !Alive(Y)) { return TEXT("no existe"); }
+		FVector P, Q, Dir;
+		Net.AtDistance(X, FCString::Atof(*A[2]) * 100.f, P, Dir);
+		Net.AtDistance(Y, FCString::Atof(*A[4]) * 100.f, Q, Dir);
+		const bool bIs = IsDiverge(X, P, Y, Q);
+		if (bIs) { Diverge(X, P, Y, Q); }
+		return FString(bIs ? TEXT("desvio ") : TEXT("no es desvio ")) + State();
+	}
+	if (A[0] == TEXT("sincruce") && A.Num() >= 2) { Select(Find(A[1]), false); RemoveJunction(); return Details().ToString() + State(); }
 	if (A[0] == TEXT("glorietas"))
 	{
 		FString Out;
@@ -2136,6 +2533,18 @@ FString STrafficNetworkPanel::TestCommand(const TArray<FString>& A)
 		const int32 Ring = Net.Lanes[X].IsRing() ? X : Y, Lane = Ring == X ? Y : X;
 		float S = 0.f;
 		FVector P, D;
+		if (!Net.Lanes[Ring].IsRing())
+		{
+			// Carril a carril: con metros, se suelta a esa distancia por delante de donde acaba el primero.
+			if (A.Num() > 3)
+			{
+				Net.NearestOnLane(Y, Net.Lanes[X].End(), &S);
+				Net.AtDistance(Y, S + FCString::Atof(*A[3]) * 100.f, P, D);
+				Connect(X, Y, P);
+			}
+			else { Connect(X, Y, Net.Lanes[Y].Start()); }
+			return State();
+		}
 		Net.NearestOnLane(Ring, Ring == X ? Net.Lanes[Lane].Start() : Net.Lanes[Lane].End(), &S);
 		Net.AtDistance(Ring, S + (A.Num() > 3 ? FCString::Atof(*A[3]) * 100.f : 0.f), P, D);
 		Connect(X, Y, P);

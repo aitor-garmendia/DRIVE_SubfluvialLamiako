@@ -8,6 +8,7 @@
 #include "UObject/StrongObjectPtr.h"
 
 class ASplineRoad;
+class ATrafficIntersectionController;
 
 enum class ETrafficLaneKind : uint8 { Normal, Merge, Approach, RoundaboutRing, RoundaboutLink, OpenEnd };
 
@@ -36,6 +37,9 @@ struct FTrafficLaneInfo
 	int32 OuterRing = INDEX_NONE;
 	/** Entrada de un cruce con control de paso. */
 	bool bIntersectionEntry = false;
+	bool bIntersectionExit = false;
+	/** Cruce al que pertenece (null = ninguno). */
+	TWeakObjectPtr<ATrafficIntersectionController> Junction;
 	FString Rule;
 	TArray<FString> Faults;
 	TWeakObjectPtr<ASplineRoad> Actor;
@@ -48,15 +52,18 @@ struct FTrafficLaneInfo
 	bool bLinksEdited = false;
 	bool bPropsEdited = false;
 	bool bRingEdited = false;
+	bool bMergeEdited = false;
+	bool bJunctionEdited = false;
+	bool bSidesEdited = false;
 
 	FVector Mid() const { return Points.Num() ? Points[Points.Num() / 2] : FVector::ZeroVector; }
 	FVector Start() const { return Control.Num() ? Control[0] : FVector::ZeroVector; }
 	FVector End() const { return Control.Num() ? Control.Last() : FVector::ZeroVector; }
 	bool IsRing() const { return Kind == ETrafficLaneKind::RoundaboutRing; }
-	bool AnyEdit() const { return bEdited || bLinksEdited || bPropsEdited || bRingEdited; }
-	void ClearEdits() { bEdited = bLinksEdited = bPropsEdited = bRingEdited = false; }
+	bool AnyEdit() const { return bEdited || bLinksEdited || bPropsEdited || bRingEdited || bMergeEdited || bJunctionEdited || bSidesEdited; }
+	void ClearEdits() { bEdited = bLinksEdited = bPropsEdited = bRingEdited = bMergeEdited = bJunctionEdited = bSidesEdited = false; }
 	void DropCurve() { Anchors.Reset(); Inner.Reset(); }
-	void MarkAll() { bEdited = bLinksEdited = bPropsEdited = bRingEdited = true; }
+	void MarkAll() { bEdited = bLinksEdited = bPropsEdited = bRingEdited = bMergeEdited = bJunctionEdited = bSidesEdited = true; }
 };
 
 struct FTrafficNetworkSnapshot
@@ -81,10 +88,20 @@ struct FTrafficNetworkSnapshot
 	void Recheck();
 	/** Carril nuevo con esos puntos. Devuelve su indice. */
 	int32 AddLane(const TArray<FVector>& Control, float LimitKmh);
+	/** Carriles que se cortan juntos con este a S cm: el y los que van en paralelo, con su distancia. */
+	void SplitGroup(int32 Lane, float S, TMap<int32, float>& Out) const;
+	/** Carriles que cambian al cortar ese grupo (para deshacer). */
+	TArray<int32> SplitTouches(const TMap<int32, float>& Group) const;
+	/** Corta los carriles del grupo: cada uno se queda con el principio y uno nuevo lleva el resto, con sus conexiones. */
+	void Split(const TMap<int32, float>& Group, TMap<int32, int32>& OutRest);
 	/** Punto del anillo mas cercano a P y su distancia a lo largo del anillo. */
 	FVector NearestOnLane(int32 Lane, const FVector& P, float* OutS = nullptr) const;
 	/** Punto y direccion de un carril (cerrado o no) a S cm de su comienzo. */
 	void AtDistance(int32 Lane, float S, FVector& OutP, FVector& OutDir) const;
+	/** Entradas que le quedan a un cruce. */
+	int32 NumJunctionEntries(const ATrafficIntersectionController* Junction) const;
+	/** El carril deja de ser de un cruce: pasa a normal (o a lo que fuera ademas). */
+	void LeaveJunction(int32 Lane);
 	bool HasUnsaved() const;
 	/** Lleva los cambios a los actores y guarda el mapa de trafico, con copia del anterior. OutError vacio si va bien. */
 	bool Save(FString& OutError);
@@ -96,5 +113,5 @@ private:
 	ASplineRoad* CreateActor(FTrafficLaneInfo& Lane);
 	TWeakObjectPtr<UWorld> SourceWorld;
 	/** Todo lo cambiado desde que se leyo (para el fichero de ediciones). */
-	TSet<FString> TouchedPts, TouchedLinks, TouchedProps, TouchedRings, TouchedRoutes, Created, Deleted;
+	TSet<FString> TouchedPts, TouchedLinks, TouchedProps, TouchedRings, TouchedRoutes, TouchedMerges, TouchedJunctions, TouchedSides, Created, Deleted;
 };
