@@ -926,7 +926,7 @@ void ATrafficCar::Tick(float DeltaTime)
 	}
 
 	// Sensor frontal: limite final que no se salta ningun otro termino (ni la velocidad minima ni los arranques).
-	const float SensorCapCmps = ComputeForwardSensorCapCmps(curr_cmps);
+	const float SensorCapCmps = GetForwardSensorCapCmps(curr_cmps);
 	if (SensorCapCmps < desired_target_cmps)
 	{
 		desired_target_cmps = SensorCapCmps;
@@ -1269,6 +1269,22 @@ void ATrafficCar::Tick(float DeltaTime)
 	const bool bForcedMergePossible =
 		(SplineActor && SplineActor->bIsForcedMergeLane && SplineActor->MergeTargetLane != nullptr);
 
+	// Incorporacion en curva o corta: ceda el paso en el final del carril, sin ir a la par.
+	// Tambien cualquiera que se haya quedado parado al final sin haber podido meterse en marcha.
+	const bool bYieldMerge = bForcedMergePossible && (IsYieldMergeLane() || (LaneChangeState != ELaneChangeState::Changing && GetForwardSpeedCmps() < 200.f
+		&& SplineActor->Spline->GetSplineLength() - GetCachedDistanceAlongSpline(SplineActor->Spline) < 700.f));
+	if (bYieldMerge && SplineActor->Spline)
+	{
+		LaneChangeState = ELaneChangeState::None;
+		const float ToEnd = YieldMergeStopS - GetCachedDistanceAlongSpline(SplineActor->Spline);
+		if (ToEnd < 500.f && GetCachedDistanceAlongSpline(SplineActor->MergeTargetLane->Spline) > 100.f && IsYieldMergeClear())
+		{
+			ASplineRoad* Target = SplineActor->MergeTargetLane;
+			const float S = GetCachedDistanceAlongSpline(Target->Spline);
+			CommitRoadTransitionExplicitS(Target, FMath::Min(S + 200.f, Target->Spline->GetSplineLength()));
+		}
+	}
+
 	const bool bIntersectionProtected =
 		IsApproachingIntersection() ||
 		bHasActiveIntersectionOccupancy ||
@@ -1294,7 +1310,7 @@ void ATrafficCar::Tick(float DeltaTime)
 		HighwayIntentLane = nullptr;
 	}
 
-	if (bAllowNormalLaneChange || (bForcedMergePossible && !bIntersectionProtected))
+	if (!bYieldMerge && (bAllowNormalLaneChange || (bForcedMergePossible && !bIntersectionProtected)))
 	{
 		/*if (LaneChangeCooldown > 0.f)
 		{
@@ -1356,7 +1372,8 @@ void ATrafficCar::Tick(float DeltaTime)
 					float tF = 0.f, tB = 0.f;
 
 					const bool bCanMergeNow =
-						IsSafeAndUseful(MergeTargetLane, Gain_ms, MergeTargetS, &bSF, &bSB, &bBC, &tF, &tB);
+						IsMergeClearBehind(MergeTargetLane)
+						&& IsSafeAndUseful(MergeTargetLane, Gain_ms, MergeTargetS, &bSF, &bSB, &bBC, &tF, &tB);
 
 					if (bCanMergeNow)
 					{
@@ -1525,7 +1542,10 @@ void ATrafficCar::Tick(float DeltaTime)
 
 		// En autovia no se frena hasta parar donde se este: ComputeHighwayMergeCapCmps ajusta la velocidad para meterse
 		// detras del de al lado y el fin de carril lo para al final si no hay hueco.
-		if (LaneChangeState == ELaneChangeState::WaitingMerge && !IsHighwayMergeLane())
+		// En ciudad igual: frenar donde se estuviera dejaba a los coches parados al principio del carril, que es donde peor
+		// se ve el hueco. Solo se frena del todo al final.
+		if (LaneChangeState == ELaneChangeState::WaitingMerge && !IsHighwayMergeLane() && SplineActor && SplineActor->Spline
+			&& SplineActor->Spline->GetSplineLength() - GetCachedDistanceAlongSpline(SplineActor->Spline) < MergeEndStopMarginCm + 150.f)
 		{
 			bForceMergeYieldBrake = true;
 			Diag.bMergeYieldBrake = true;
@@ -2445,6 +2465,16 @@ float ATrafficCar::ComputeEndOfLaneSpeed_Cmps(const ASplineRoad* SplineRoad) con
 		{
 			return FreeSpeedCmps;
 		}
+		// Ceda el paso: con hueco no hace falta parar.
+		if (SplineRoad == SplineActor && IsYieldMergeLane())
+		{
+			const float ToStop = FMath::Max(0.f, YieldMergeStopS - s_me);
+			if (ToStop < 2500.f && IsYieldMergeClear())
+			{
+				return FMath::Min(FreeSpeedCmps, FMath::Sqrt(FMath::Square(KmhToCmps(22.f)) + 2.f * 250.f * ToStop));
+			}
+			return FMath::Min(FreeSpeedCmps, FMath::Sqrt(2.f * 300.f * FMath::Max(0.f, ToStop - MergeEndStopMarginCm)));
+		}
 		// Sin hueco todavia: frenar a tiempo para quedarse esperando al final del carril. Antes solo frenaba en los
 		// ultimos 3,5 m: los coches del Eje70D_M5 llegaban a 45-60 km/h, se pasaban y quedaban cruzados en la autovia.
 		return FMath::Min(FreeSpeedCmps,
@@ -2458,6 +2488,14 @@ float ATrafficCar::ComputeEndOfLaneSpeed_Cmps(const ASplineRoad* SplineRoad) con
 
 	if (HasUsableNextRoad())
 	{
+		// Lo siguiente es una incorporacion corta: llegar a ella pudiendo parar en su final (en 24 m no se frena desde 70 km/h
+		// y se salian de la carretera).
+		const ASplineRoad* Nx = SplineRoad->NextRoads.Num() == 1 ? SplineRoad->NextRoads[0] : nullptr;
+		if (Nx && Nx->bIsForcedMergeLane && Nx->MergeTargetLane && Nx->Spline)
+		{
+			return FMath::Min(FreeSpeedCmps, FMath::Sqrt(2.f * MergeEndDecelCmps2
+				* FMath::Max(0.f, dist_to_end + Nx->Spline->GetSplineLength() - MergeEndStopMarginCm)));
+		}
 		return FreeSpeedCmps;
 	}
 

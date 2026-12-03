@@ -1,4 +1,5 @@
 #include "Components/TrafficIntersectionController.h"
+#include "EngineUtils.h"
 #include "Objects/TrafficLog.h"
 
 #include "Components/VehicleListComponent.h"
@@ -19,6 +20,82 @@ void ATrafficIntersectionController::BeginPlay()
     Super::BeginPlay();
     SignedModeCache = -1;
     RouteGeoms.Reset();
+    ConvertIfConvergence();
+}
+
+void ATrafficIntersectionController::ConvertIfConvergence()
+{
+    TArray<ASplineRoad*> In;
+    ASplineRoad* Out = nullptr;
+    for (const FIntersectionLaneRoute& R : AllowedRoutes)
+    {
+        if (!R.EntryLane || !R.ExitLane || !R.EntryLane->Spline || !R.ExitLane->Spline || (Out && Out != R.ExitLane))
+        {
+            return;
+        }
+        Out = R.ExitLane;
+        In.AddUnique(R.EntryLane);
+    }
+    if (!Out || In.IsEmpty() || In.Num() > 4)
+    {
+        return;
+    }
+    const FVector P = Out->Spline->GetLocationAtDistanceAlongSpline(0.f, ESplineCoordinateSpace::World);
+    const FVector Dir = Out->Spline->GetDirectionAtDistanceAlongSpline(0.f, ESplineCoordinateSpace::World).GetSafeNormal2D();
+    ASplineRoad* Main = nullptr;
+    float MainScore = -BIG_NUMBER;
+    for (ASplineRoad* E : In)
+    {
+        const float Len = E->Spline->GetSplineLength();
+        const FVector D = E->Spline->GetDirectionAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World).GetSafeNormal2D();
+        if (FVector::Dist(E->Spline->GetLocationAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World), P) > 250.0 || FVector::DotProduct(D, Dir) < 0.7)
+        {
+            return;
+        }
+        const FVector Start = E->Spline->GetDirectionAtDistanceAlongSpline(0.f, ESplineCoordinateSpace::World).GetSafeNormal2D();
+        const float Score = 10.f * RuleRank(E) + FVector::DotProduct(Start, Dir);
+        if (Score > MainScore) { MainScore = Score; Main = E; }
+    }
+    for (ASplineRoad* E : In)
+    {
+        E->bIsIntersectionApproach = false;
+        E->IntersectionController = nullptr;
+        if (E == Main)
+        {
+            E->NextRoads = { Out };
+            E->NextRoadWeights.Reset();
+            continue;
+        }
+        // Dos carriles que salen del mismo sitio y acaban en el mismo sitio son el mismo: se usa solo el principal. Uno encima
+        // de otro, sus coches se esperaban entre si para siempre.
+        const FVector EStart = E->Spline->GetLocationAtDistanceAlongSpline(0.f, ESplineCoordinateSpace::World);
+        if (FVector::Dist(EStart, Main->Spline->GetLocationAtDistanceAlongSpline(0.f, ESplineCoordinateSpace::World)) < 250.0)
+        {
+            E->NextRoads = { Out };
+            E->NextRoadWeights.Reset();
+            for (TActorIterator<ASplineRoad> It(GetWorld()); It; ++It)
+            {
+                if (It->NextRoads.Contains(E) && It->NextRoads.Contains(Main))
+                {
+                    It->NextRoads.Remove(E);
+                    It->NextRoadWeights.Reset();
+                }
+            }
+            continue;
+        }
+        E->bIsForcedMergeLane = true;
+        E->MergeTargetLane = Main;
+        E->LeftParallel = E->RightParallel = nullptr;
+        E->MergeDecisionStartCm = E->Spline->GetSplineLength();
+        E->NextRoads.Reset();
+        E->NextRoadWeights.Reset();
+    }
+    Out->bIsIntersectionExit = false;
+    Out->IntersectionController = nullptr;
+    EntryLanes.Reset();
+    ExitLanes.Reset();
+    AllowedRoutes.Reset();
+    SetActorTickEnabled(false);
 }
 
 void ATrafficIntersectionController::Tick(float DeltaTime)

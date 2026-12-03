@@ -335,6 +335,58 @@ int32 FTrafficNetworkSnapshot::AddLane(const TArray<FVector>& Control, float Lim
 	return Lanes.Add(MoveTemp(New));
 }
 
+int32 FTrafficNetworkSnapshot::RampOwner(int32 Ramp) const
+{
+	const FTrafficLaneInfo& R = Lanes[Ramp];
+	if (R.bDeleted || R.RingIn == INDEX_NONE || R.RingOut != INDEX_NONE || R.bClosed || R.MergeTarget != INDEX_NONE || R.Junction.IsValid() || R.LengthCm > 5000.f)
+	{
+		return INDEX_NONE;
+	}
+	int32 Owner = INDEX_NONE;
+	for (int32 i = 0; i < Lanes.Num(); ++i)
+	{
+		if (!Lanes[i].bDeleted && i != Ramp && Lanes[i].Next.Contains(Ramp))
+		{
+			if (Owner != INDEX_NONE) { return INDEX_NONE; }
+			Owner = i;
+		}
+	}
+	if (Owner == INDEX_NONE)
+	{
+		return INDEX_NONE;
+	}
+	const FTrafficLaneInfo& P = Lanes[Owner];
+	return P.Next.Num() == 1 && !P.IsRing() && !P.bClosed && P.RingIn == INDEX_NONE && P.RingOut == INDEX_NONE && P.MergeTarget == INDEX_NONE
+		&& !P.bIntersectionEntry && FVector::Dist(P.End(), R.Start()) < 100.f ? Owner : INDEX_NONE;
+}
+
+int32 FTrafficNetworkSnapshot::AbsorbRamp(int32 Ramp)
+{
+	const int32 Owner = RampOwner(Ramp);
+	if (Owner == INDEX_NONE)
+	{
+		return INDEX_NONE;
+	}
+	FTrafficLaneInfo& R = Lanes[Ramp];
+	FTrafficLaneInfo& P = Lanes[Owner];
+	for (int32 i = 1; i < R.Control.Num(); ++i) { P.Control.Add(R.Control[i]); }
+	P.DropCurve();
+	Resample(P);
+	P.RingIn = R.RingIn;
+	P.Next = { R.RingIn };
+	P.Kind = ETrafficLaneKind::RoundaboutLink;
+	P.bOpenEnd = false;
+	P.bEdited = P.bLinksEdited = P.bPropsEdited = P.bRingEdited = true;
+	R.bDeleted = true;
+	for (FTrafficLaneInfo& L : Lanes)
+	{
+		if (!L.bDeleted && L.MergeTarget == Ramp) { L.MergeTarget = Owner; L.bMergeEdited = true; }
+		if (!L.bDeleted && L.Left == Ramp) { L.Left = Owner; L.bSidesEdited = true; }
+		if (!L.bDeleted && L.Right == Ramp) { L.Right = Owner; L.bSidesEdited = true; }
+	}
+	return Owner;
+}
+
 void FTrafficNetworkSnapshot::SplitGroup(int32 Lane, float S, TMap<int32, float>& Out) const
 {
 	constexpr float Margin = 1000.f;

@@ -1511,7 +1511,192 @@ bool ATrafficCar::IsApproachingForcedMerge(float& OutDistToEnd, ASplineRoad*& Ou
 		return false;
 
 	OutTargetLane = SplineActor->MergeTargetLane;
-	return (OutTargetLane && OutTargetLane->Spline && OutTargetLane->VehicleList);
+	// Hasta que el otro carril no va al lado no hay nada que decidir: se sigue hacia el final (que ya frena por su cuenta).
+	return (OutTargetLane && OutTargetLane->Spline && OutTargetLane->VehicleList && IsLaneAlongside(OutTargetLane));
+}
+
+bool ATrafficCar::IsYieldMergeLane() const
+{
+	const ASplineRoad* L = SplineActor;
+	if (!L || !L->Spline || !L->bIsForcedMergeLane || !L->MergeTargetLane || !L->MergeTargetLane->Spline)
+	{
+		return false;
+	}
+	if (YieldMergeRoad.Get() == L)
+	{
+		return bYieldMergeRoad;
+	}
+	const USplineComponent* A = L->Spline;
+	const USplineComponent* B = L->MergeTargetLane->Spline;
+	const float Len = A->GetSplineLength();
+	float Along = 0.f;
+	for (float Back = 0.f; Back <= FMath::Min(Len, 6000.f); Back += 200.f)
+	{
+		const FVector P = A->GetLocationAtDistanceAlongSpline(Len - Back, ESplineCoordinateSpace::World);
+		const float Key = B->FindInputKeyClosestToWorldLocation(P);
+		const FVector Q = B->GetLocationAtSplineInputKey(Key, ESplineCoordinateSpace::World);
+		const FVector DirA = A->GetDirectionAtDistanceAlongSpline(Len - Back, ESplineCoordinateSpace::World).GetSafeNormal2D();
+		const FVector DirB = B->GetDirectionAtSplineInputKey(Key, ESplineCoordinateSpace::World).GetSafeNormal2D();
+		if (FVector::Dist2D(P, Q) > 600.0 || FVector::DotProduct(DirA, DirB) < 0.93)
+		{
+			break;
+		}
+		Along = Back;
+	}
+	YieldMergeStopS = Len;
+	for (float Back = 0.f; Back <= FMath::Min(Len - 300.f, 6000.f); Back += 50.f)
+	{
+		const FVector P = A->GetLocationAtDistanceAlongSpline(Len - Back, ESplineCoordinateSpace::World);
+		// Antes de donde empieza el otro carril no se puede entrar en el.
+		if (B->GetDistanceAlongSplineAtSplineInputKey(B->FindInputKeyClosestToWorldLocation(P)) < 150.f && Back > 0.f)
+		{
+			break;
+		}
+		YieldMergeStopS = Len - Back;
+		if (FVector::Dist2D(P, B->FindLocationClosestToWorldLocation(P, ESplineCoordinateSpace::World)) >= 300.0)
+		{
+			break;
+		}
+	}
+	YieldMergeRoad = L;
+	bYieldMergeRoad = Along < 4000.f;
+	YieldMergeCheckSec = YieldMergeWaitSec = -1.0;
+	return bYieldMergeRoad;
+}
+
+bool ATrafficCar::IsYieldMergeClear() const
+{
+	UTrafficVehicleRegistrySubsystem* Registry = GetRegistry();
+	const ASplineRoad* Target = SplineActor ? SplineActor->MergeTargetLane : nullptr;
+	if (!Registry || !Target || !Target->Spline || !GetWorld())
+	{
+		return false;
+	}
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (YieldMergeCheckSec >= 0.0 && Now - YieldMergeCheckSec < 0.15 && Now >= YieldMergeCheckSec)
+	{
+		return bYieldMergeClear;
+	}
+	YieldMergeCheckSec = Now;
+	if (GetForwardSpeedCmps() > 150.f) { YieldMergeWaitSec = -1.0; }
+	else if (YieldMergeWaitSec < 0.0) { YieldMergeWaitSec = Now; }
+	// Con la espera se aceptan huecos algo menores.
+	const float Patience = YieldMergeWaitSec < 0.0 ? 1.f : FMath::Lerp(1.f, 0.65f, FMath::Clamp((float)(Now - YieldMergeWaitSec - 10.0) / 20.f, 0.f, 1.f));
+
+	const USplineComponent* TS = Target->Spline;
+	const float Len = YieldMergeStopS;
+	const FVector EndP = SplineActor->Spline->GetLocationAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World);
+	const float EntryS = TS->GetDistanceAlongSplineAtSplineInputKey(TS->FindInputKeyClosestToWorldLocation(EndP));
+	const float MyEtaSec = FMath::Max(0.f, Len - GetCachedDistanceAlongSpline(SplineActor->Spline)) / FMath::Max(400.f, GetForwardSpeedCmps());
+
+	bYieldMergeClear = false;
+	TArray<ATrafficCar*> Near;
+	Registry->QueryCarsInRadius(EndP, 11000.f, Near);
+	for (const ATrafficCar* O : Near)
+	{
+		const ASplineRoad* L = O && O != this && O->IsPoolActive() ? O->SplineActor : nullptr;
+		if (!L || !L->Spline || L == SplineActor || FMath::Abs(O->GetActorLocation().Z - EndP.Z) > 900.0)
+		{
+			continue;
+		}
+		const float Bodies = 0.5f * (VehicleLengthCm + O->VehicleLengthCm);
+		// Lo que le falta para llegar a mi punto de entrada por los carriles que llevan a el (negativo: ya ha pasado).
+		float ToEntry = BIG_NUMBER;
+		if (Target->NextRoads.Contains(L))
+		{
+			ToEntry = EntryS - TS->GetSplineLength() - O->GetCachedDistanceAlongSpline(L->Spline);
+		}
+		else if (L == Target || (O->LaneChangeState == ELaneChangeState::Changing && O->PendingTargetLane == Target))
+		{
+			ToEntry = EntryS - TS->GetDistanceAlongSplineAtSplineInputKey(TS->FindInputKeyClosestToWorldLocation(O->GetActorLocation()));
+		}
+		else
+		{
+			float D = L->Spline->GetSplineLength() - O->GetCachedDistanceAlongSpline(L->Spline);
+			const ASplineRoad* From = L;
+			if (L->bIsRoundaboutRing)
+			{
+				float ExitS = -1.f;
+				if (!O->DesiredRoundaboutExitRoad || !O->GetRoundaboutDistanceToDesiredExit(D, ExitS)) { continue; }
+				From = O->DesiredRoundaboutExitRoad;
+				if (!From->Spline) { continue; }
+				D += From->Spline->GetSplineLength();
+				if (From == Target) { ToEntry = D - From->Spline->GetSplineLength() + EntryS; }
+			}
+			// Hasta tres tramos por delante.
+			TArray<TPair<const ASplineRoad*, float>, TInlineAllocator<16>> Open;
+			Open.Add({ From, D });
+			for (int32 i = 0; i < Open.Num() && i < 12 && ToEntry == BIG_NUMBER; ++i)
+			{
+				for (const ASplineRoad* N : Open[i].Key->NextRoads)
+				{
+					if (!N || !N->Spline || N->bIsRoundaboutRing) { continue; }
+					if (N == Target) { ToEntry = Open[i].Value + EntryS; break; }
+					if (Open[i].Value < 11000.f) { Open.Add({ N, Open[i].Value + N->Spline->GetSplineLength() }); }
+				}
+			}
+		}
+		if (ToEntry == BIG_NUMBER)
+		{
+			// De otro carril, pero fisicamente encima del sitio donde voy a entrar.
+			if (FVector::DistSquared2D(O->GetActorLocation(), TS->GetLocationAtDistanceAlongSpline(EntryS, ESplineCoordinateSpace::World)) < FMath::Square(320.0))
+			{
+				return false;
+			}
+			continue;
+		}
+		const float V = FMath::Max(0.f, O->GetForwardSpeedCmps());
+		if (ToEntry < 0.f)
+		{
+			if (-ToEntry < Bodies + 250.f) { return false; }
+			continue;
+		}
+		const float Gap = ToEntry - Bodies;
+		if (Gap < 450.f)
+		{
+			return false;
+		}
+		// Parado en su cola y con sitio: se le puede entrar delante.
+		if (V < 100.f)
+		{
+			continue;
+		}
+		// Tiempo para arrancar y coger una velocidad parecida a la suya.
+		const float Required = (3.2f + V / 450.f) * Patience;
+		if (Gap / V - MyEtaSec < Required)
+		{
+			return false;
+		}
+	}
+	// Sitio por delante al otro lado: si el destino acaba enseguida, lo mira el seguimiento normal.
+	bYieldMergeClear = true;
+	return true;
+}
+
+bool ATrafficCar::IsMergeClearBehind(const ASplineRoad* TargetLane) const
+{
+	// Los carriles van a trozos: quien viene por el trozo anterior al destino no sale en su lista de vehiculos.
+	const UTrafficVehicleRegistrySubsystem* Registry = GetRegistry();
+	if (!Registry || !TargetLane || !TargetLane->Spline)
+	{
+		return true;
+	}
+	const float MyS = GetCachedDistanceAlongSpline(TargetLane->Spline);
+	for (const ATrafficCar* O : Registry->GetAllCars())
+	{
+		const ASplineRoad* L = IsValid(O) && O != this && O->IsPoolActive() ? O->SplineActor : nullptr;
+		if (!L || !L->Spline || L == SplineActor || L == TargetLane || !L->NextRoads.Contains(TargetLane))
+		{
+			continue;
+		}
+		const float Back = MyS + L->Spline->GetSplineLength() - O->GetCachedDistanceAlongSpline(L->Spline) - 0.5f * (VehicleLengthCm + O->VehicleLengthCm);
+		const float V = FMath::Max(0.f, O->GetForwardSpeedCmps());
+		if (Back < FMath::Max(400.f, 300.f + V * 2.f))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 bool ATrafficCar::ShouldYieldAtMerge(ASplineRoad* TargetLane, float& OutTargetS, ATrafficCar*& OutBlockingCar) const

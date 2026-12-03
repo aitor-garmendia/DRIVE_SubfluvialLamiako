@@ -280,6 +280,19 @@ bool ATrafficCar::TraceKinematicGround(const FVector& AtLocation, FVector& OutPo
 		return false;
 	}
 
+	// El suelo de un coche que va por su carril esta a la altura del carril: si no, es otro nivel (el tunel de debajo) o una pieza
+	// invisible de otra fase, y el coche se hundia o saltaba al alejarse la camara.
+	if (SplineActor && SplineActor->Spline)
+	{
+		const float Key = SplineActor->Spline->FindInputKeyClosestToWorldLocation(AtLocation);
+		const FVector OnLane = SplineActor->Spline->GetLocationAtSplineInputKey(Key, ESplineCoordinateSpace::World);
+		if (FVector::Dist2D(OnLane, AtLocation) < 600.0 && FMath::Abs(Hit.ImpactPoint.Z - OnLane.Z) > 200.0 && FMath::Abs(AtLocation.Z - OnLane.Z) < 300.0)
+		{
+			OutPoint = FVector(AtLocation.X, AtLocation.Y, OnLane.Z);
+			OutNormal = FVector::UpVector;
+			return true;
+		}
+	}
 	OutPoint = Hit.ImpactPoint;
 	OutNormal = Hit.ImpactNormal.Z > 0.3f ? Hit.ImpactNormal.GetSafeNormal() : FVector::UpVector;
 	return true;
@@ -376,6 +389,12 @@ bool ATrafficCar::IsOverlappingOtherTrafficCar() const
 	return false;
 }
 
+bool ATrafficCar::IsMountedOnOtherCar(float Seconds) const
+{
+	return bKinematicLOD && KinematicExitBlockedSinceSec >= 0.0 && GetWorld()
+		&& GetWorld()->GetTimeSeconds() - KinematicExitBlockedSinceSec > Seconds && IsOverlappingOtherTrafficCar();
+}
+
 void ATrafficCar::SetKinematicLOD(bool bEnable)
 {
 	if (bEnable == bKinematicLOD)
@@ -433,10 +452,9 @@ void ATrafficCar::SetKinematicLOD(bool bEnable)
 			{
 				KinematicExitBlockedSinceSec = Now;
 			}
-			if (Now - KinematicExitBlockedSinceSec < 3.0)
-			{
-				return;
-			}
+			// Nunca dentro de otro: salian despedidos. Siguen en modo simple hasta que se separan; si no, los recoloca el
+			// generador (IsMountedOnOtherCar).
+			return;
 		}
 		KinematicExitBlockedSinceSec = -1.0;
 		LastPhysicsResumeSec = Now;
@@ -497,6 +515,39 @@ void ATrafficCar::TickKinematicMotion(float DeltaTime)
 	}
 
 	KinematicSpeedCmps = FMath::Max(0.f, KinematicSpeedCmps + Accel * Dt);
+
+	// Nunca dentro de otro coche: si el morro lo va a tocar, se para (antes, de lejos, lo atravesaba).
+	if (KinematicSpeedCmps > 1.f)
+	{
+		if (UTrafficVehicleRegistrySubsystem* Registry = GetRegistry())
+		{
+			const FVector Loc = GetActorLocation();
+			const FVector Fwd = GetActorForwardVector().GetSafeNormal2D();
+			const FVector Nose = Loc + Fwd * (VehicleLengthCm * 0.5f - 85.f + KinematicSpeedCmps * Dt);
+			TArray<ATrafficCar*> Near;
+			Registry->QueryCarsInRadius(Loc, 900.f, Near);
+			for (const ATrafficCar* O : Near)
+			{
+				if (!O || O == this || !O->IsPoolActive() || FMath::Abs(O->GetActorLocation().Z - Loc.Z) > 250.0)
+				{
+					continue;
+				}
+				const FVector OLoc = O->GetActorLocation();
+				const FVector OFwd = O->GetActorForwardVector().GetSafeNormal2D();
+				const float Off = FMath::Max(0.f, O->VehicleLengthCm * 0.5f - 85.f);
+				bool bHit = false;
+				for (const FVector& C : { OLoc, OLoc + OFwd * Off, OLoc - OFwd * Off })
+				{
+					bHit |= FVector::DistSquared2D(Nose, C) < FMath::Square(165.0) && FVector::DotProduct(C - Nose, Fwd) > 0.0;
+				}
+				// Si se tocan los dos, sigue el que va delante.
+				if (bHit && FVector::DotProduct(OLoc - Loc, Fwd) > FVector::DotProduct(Loc - OLoc, OFwd))
+				{
+					KinematicSpeedCmps = FMath::Min(KinematicSpeedCmps, FMath::Max(0.f, FVector::DotProduct(O->GetVelocity(), Fwd)));
+				}
+			}
+		}
+	}
 
 	// --- Lateral: modelo de bicicleta con el mismo angulo que aplicaria Chaos ---
 	float SteerFactor = 1.f;
@@ -566,7 +617,9 @@ void ATrafficCar::TickKinematicMotion(float DeltaTime)
 
 	// Yaw directo (lo integra el modelo); pitch/roll suavizados para que no salten al re-trazar.
 	FRotator NewRotation = FMath::RInterpTo(CurrentRotation, TargetRotation, Dt, 10.f);
-	NewRotation.Yaw = TargetRotation.Yaw;
+	// El rumbo es el del volante. Con el del plano inclinado, un coche parado en cuesta giraba un poco en cada fotograma y
+	// acababa atravesado en el carril.
+	NewRotation.Yaw = NewYawDeg;
 
 	SetActorLocationAndRotation(NewLocation, NewRotation, false, nullptr, ETeleportType::None);
 

@@ -250,7 +250,7 @@ void STrafficNetworkPanel::Construct(const FArguments& InArgs)
 					+ SWrapBox::Slot()
 					[
 						SNew(SButton).Text(LOCTEXT("NoJunction", "Quitar cruce")).ToolTipText(LOCTEXT("NoJunctionTip", "Los carriles de este cruce pasan a normales: los coches siguen sin ceder el paso"))
-						.Visibility_Lambda([this] { return Alive(Selected) && Net.Lanes[Selected].Junction.IsValid() ? EVisibility::Visible : EVisibility::Collapsed; })
+						.Visibility_Lambda([this] { return Alive(Selected) && (Net.Lanes[Selected].bIntersectionEntry || Net.Lanes[Selected].bIntersectionExit) ? EVisibility::Visible : EVisibility::Collapsed; })
 						.OnClicked_Lambda([this] { RemoveJunction(); return FReply::Handled(); })
 					]
 					+ SWrapBox::Slot() [ SNew(SButton).Text(LOCTEXT("Focus", "Ir al carril")).OnClicked_Lambda([this] { FocusLane(Selected); return FReply::Handled(); }) ]
@@ -1793,10 +1793,18 @@ void STrafficNetworkPanel::ConnectRing(int32 Ring, int32 Lane, bool bIn, const F
 		N.RingOut = Ring;
 		N.Next = { Lane };
 	}
+	const int32 RampLength = FMath::RoundToInt(N.LengthCm / 100.f);
+	// La entrada es la prolongacion del carril: asi los coches frenan con tiempo.
+	int32 Show = New;
+	if (bIn)
+	{
+		const int32 Owner = Net.AbsorbRamp(New);
+		if (Owner != INDEX_NONE) { Show = Owner; }
+	}
 	AfterEdit(FText::Format(bIn ? LOCTEXT("RampIn", "Entrada a la glorieta creada ({0} m).{1}") : LOCTEXT("RampOut", "Salida de la glorieta creada ({0} m).{1}"),
-		FMath::RoundToInt(Net.Lanes[New].LengthCm / 100.f), bMoved ? LOCTEXT("RampMoved", " La he colocado donde el giro es suave: puedes deslizarla por el anillo.") : FText::GetEmpty()));
+		RampLength, bMoved ? LOCTEXT("RampMoved", " La he colocado donde el giro es suave: puedes deslizarla por el anillo.") : FText::GetEmpty()));
 	if (bOuter) { Status = FText::Format(LOCTEXT("RampOuter", "{0} Sale del anillo exterior: los coches de dentro se pasan a él antes de salir."), Status); }
-	Select(New, false);
+	Select(Show, false);
 }
 
 STrafficNetworkPanel::EEnd STrafficNetworkPanel::EndOf(int32 Lane) const
@@ -2050,12 +2058,31 @@ void STrafficNetworkPanel::TidyJunctions(const TArray<int32>& InLanes, bool bFor
 
 void STrafficNetworkPanel::RemoveJunction()
 {
-	if (!Alive(Selected) || !Net.Lanes[Selected].Junction.IsValid() || !CanEdit())
+	if (!Alive(Selected) || (!Net.Lanes[Selected].bIntersectionEntry && !Net.Lanes[Selected].bIntersectionExit) || !CanEdit())
 	{
 		return;
 	}
 	PushUndo({ Selected });
-	TidyJunctions({ Selected }, true);
+	if (Net.Lanes[Selected].Junction.IsValid()) { TidyJunctions({ Selected }, true); }
+	else
+	{
+		// El cruce ya no existe y solo quedaba la marca: este carril y los que estaban unidos a el como parte del mismo cruce.
+		TArray<int32> Old = { Selected };
+		for (int32 q = 0; q < Old.Num(); ++q)
+		{
+			for (int32 i = 0; i < Net.Lanes.Num(); ++i)
+			{
+				const FTrafficLaneInfo& L = Net.Lanes[i];
+				if (Alive(i) && !Old.Contains(i) && !L.Junction.IsValid() && (L.bIntersectionEntry || L.bIntersectionExit)
+					&& (L.Next.Contains(Old[q]) || Net.Lanes[Old[q]].Next.Contains(i))) { Old.Add(i); }
+			}
+		}
+		for (const int32 i : Old)
+		{
+			if (i != Selected) { UndoStack.Last().Add({ i, Net.Lanes[i] }); }
+			Net.LeaveJunction(i);
+		}
+	}
 	AfterEdit(LOCTEXT("JunctionGone", "Ya no es un cruce: los coches siguen sin ceder el paso."));
 }
 
@@ -2511,6 +2538,22 @@ FString STrafficNetworkPanel::TestCommand(const TArray<FString>& A)
 		const bool bIs = IsDiverge(X, P, Y, Q);
 		if (bIs) { Diverge(X, P, Y, Q); }
 		return FString(bIs ? TEXT("desvio ") : TEXT("no es desvio ")) + State();
+	}
+	if (A[0] == TEXT("absorber"))
+	{
+		// Entradas cortas a glorietas ya dibujadas: se unen a su carril.
+		TArray<int32> All;
+		for (int32 i = 0; i < Net.Lanes.Num(); ++i) { All.Add(i); }
+		PushUndo(All);
+		FString Out;
+		for (const int32 i : All)
+		{
+			const int32 Owner = Net.RampOwner(i);
+			if (Owner != INDEX_NONE) { Out += FString::Printf(TEXT(" %s->%s"), *Net.Lanes[i].Name, *Net.Lanes[Owner].Name); Net.AbsorbRamp(i); }
+		}
+		if (Out.IsEmpty()) { UndoStack.Pop(); }
+		else { AfterEdit(LOCTEXT("Absorbed", "Entradas cortas unidas a su carril.")); }
+		return Out + State();
 	}
 	if (A[0] == TEXT("sincruce") && A.Num() >= 2) { Select(Find(A[1]), false); RemoveJunction(); return Details().ToString() + State(); }
 	if (A[0] == TEXT("glorietas"))

@@ -203,6 +203,9 @@ public:
     float StraightShare = 0.8f;
 
     bool IsSignedPriorityMode() const;
+    /** Cruce en el que solo se juntan carriles en uno: no se cruza nada. El principal sigue y los demas se incorporan con ceda;
+     *  como cruce, el que cedia se paraba justo donde se juntan y le cortaba el paso al principal (Eje33). */
+    void ConvertIfConvergence();
 
     void RegisterApproachingVehicle(ATrafficCar* Car, ASplineRoad* Entry, ASplineRoad* Exit);
     void NotifyVehicleEntered(ATrafficCar* Car);

@@ -37,13 +37,26 @@ namespace
 	}
 }
 
+float ATrafficCar::GetForwardSensorCapCmps(float CurrentSpeedCmps)
+{
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	// Lejos de la camara tambien mira (antes no, y los coches se atravesaban), pero solo unas veces por segundo.
+	if (bKinematicLOD && Now - LastSensorSec < 0.15 && Now >= LastSensorSec)
+	{
+		return LastSensorCapCmps;
+	}
+	LastSensorSec = Now + (bKinematicLOD ? FMath::FRandRange(0.f, 0.03f) : 0.f);
+	LastSensorCapCmps = ComputeForwardSensorCapCmps(CurrentSpeedCmps);
+	return LastSensorCapCmps;
+}
+
 float ATrafficCar::ComputeForwardSensorCapCmps(float CurrentSpeedCmps)
 {
 	CSV_SCOPED_TIMING_STAT(TrafficAI, ComputeForwardSensorCapCmps);
 	SensorBlocker = nullptr;
 	SensorGapCm = BIG_NUMBER;
 
-	if (!bUseForwardSensor || bKinematicLOD || !SplineActor || !SplineActor->Spline || !GetWorld())
+	if (!bUseForwardSensor || !SplineActor || !SplineActor->Spline || !GetWorld())
 	{
 		return BIG_NUMBER;
 	}

@@ -328,6 +328,9 @@ public:
 
 	/** Velocidad maxima (cm/s) que permite el sensor (BIG_NUMBER si la trayectoria esta libre). */
 	float ComputeForwardSensorCapCmps(float CurrentSpeedCmps);
+	float GetForwardSensorCapCmps(float CurrentSpeedCmps);
+	double LastSensorSec = -1.0;
+	float LastSensorCapCmps = BIG_NUMBER;
 
 	UPROPERTY(BlueprintReadOnly, Category="Traffic|Debug")
 	FVector OffsetTangentLocation = FVector::ZeroVector;
@@ -368,6 +371,8 @@ public:
 	/** true si el coche esta en modo cinematico (sin fisica Chaos) por estar lejos del jugador. */
 	UFUNCTION(BlueprintPure, Category="Traffic|LOD")
 	bool IsKinematicLOD() const { return bKinematicLOD; }
+	/** Lleva mas de Seconds metido dentro de otro coche (no puede volver a la fisica sin salir despedido). */
+	bool IsMountedOnOtherCar(float Seconds) const;
 
 	/** Cambia entre fisica Chaos completa (false) y movimiento cinematico (true). */
 	void SetKinematicLOD(bool bEnable);
@@ -755,6 +760,19 @@ public:
 	/** Carril que se pierde: frenada (cm/s2) para parar al final si no hay hueco, y lo que deja libre hasta el final. */
 	static constexpr float MergeEndDecelCmps2 = 400.f;
 	static constexpr float MergeEndStopMarginCm = 300.f;
+	/** Incorporacion sin sitio para ir a la par (llega en curva o es corta): se hace como un ceda el paso, en su final. */
+	bool IsYieldMergeLane() const;
+	/** Hay hueco en el carril destino (y en los que llevan a el) para salir del ceda. Se recalcula unas veces por segundo. */
+	bool IsYieldMergeClear() const;
+	mutable TWeakObjectPtr<const ASplineRoad> YieldMergeRoad;
+	mutable bool bYieldMergeRoad = false;
+	/** Hasta donde se puede llegar por el carril sin pisar el otro. */
+	mutable float YieldMergeStopS = 0.f;
+	mutable bool bYieldMergeClear = false;
+	mutable double YieldMergeCheckSec = -1.0;
+	mutable double YieldMergeWaitSec = -1.0;
+	/** Nadie llega al punto de incorporacion desde el trozo anterior del carril destino. */
+	bool IsMergeClearBehind(const ASplineRoad* TargetLane) const;
 
 	UPROPERTY(EditAnywhere, Category="AI|Stop")
 	float StopHaltCm = 150.f;

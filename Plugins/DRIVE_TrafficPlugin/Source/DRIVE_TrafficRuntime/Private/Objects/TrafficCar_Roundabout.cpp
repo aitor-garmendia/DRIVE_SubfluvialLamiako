@@ -793,6 +793,14 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	{
 		return false;
 	}
+	// Desde el mas interior se cruza tambien el del medio.
+	for (const ATrafficRoundaboutController* Mid : ActiveRoundaboutController->YieldToRings)
+	{
+		if (Mid && Mid != Outer && Mid != ActiveRoundaboutController && !Mid->AcceptsGapAt(this, TargetP, 0.f, RequiredSec))
+		{
+			return false;
+		}
+	}
 	ATrafficRoundaboutController* Inner = ActiveRoundaboutController;
 	if (!CommitRoadTransitionExplicitS(Outer->RingLane, TargetS))
 	{

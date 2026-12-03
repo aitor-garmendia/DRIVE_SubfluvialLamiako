@@ -35,7 +35,65 @@ void ATrafficRoundaboutController::BeginPlay()
 	{
 		OuterRing->InnerRings.AddUnique(this);
 	}
+	FixStopLines();
 	StatsNextLogSec = StatsLogIntervalSec;
+}
+
+void ATrafficRoundaboutController::FixStopLines()
+{
+	TArray<const USplineComponent*> Rings;
+	if (RingLane && RingLane->Spline) { Rings.Add(RingLane->Spline); }
+	for (const ATrafficRoundaboutController* Y : YieldToRings)
+	{
+		if (Y && Y->RingLane && Y->RingLane->Spline) { Rings.AddUnique(Y->RingLane->Spline); }
+	}
+	for (const FRoundaboutEntry& E : Entries)
+	{
+		ASplineRoad* A = E.ApproachLane;
+		if (!A || !A->Spline || Rings.IsEmpty()) { continue; }
+		const float Len = A->Spline->GetSplineLength();
+		float Need = 0.f;
+		for (float D = 0.f; D <= FMath::Min(Len, 4000.f); D += 50.f)
+		{
+			const FVector P = A->Spline->GetLocationAtDistanceAlongSpline(Len - D, ESplineCoordinateSpace::World);
+			double Best = BIG_NUMBER;
+			for (const USplineComponent* Ring : Rings)
+			{
+				Best = FMath::Min(Best, FVector::Dist2D(P, Ring->FindLocationClosestToWorldLocation(P, ESplineCoordinateSpace::World)));
+			}
+			// Medio carril y medio coche.
+			if (Best < 260.0) { Need = D; }
+			else if (Best > 900.0) { break; }
+		}
+		A->RoundaboutStopLineDistanceCm = FMath::Min(FMath::Max(A->RoundaboutStopLineDistanceCm, Need), FMath::Max(300.f, Len - 250.f));
+		A->RoundaboutDecisionStartCm = FMath::Max(A->RoundaboutDecisionStartCm, A->RoundaboutStopLineDistanceCm + 3000.f);
+		EntryGrantMaxDistanceCm = FMath::Max(EntryGrantMaxDistanceCm, A->RoundaboutStopLineDistanceCm + 350.f);
+	}
+}
+
+const FVector4& ATrafficRoundaboutController::GetCrossing(const ASplineRoad* Approach, const ATrafficRoundaboutController* Ring) const
+{
+	const TPair<TWeakObjectPtr<const ASplineRoad>, TWeakObjectPtr<const ATrafficRoundaboutController>> Key(Approach, Ring);
+	if (const FVector4* Found = Crossings.Find(Key))
+	{
+		return *Found;
+	}
+	const USplineComponent* S = Approach->Spline;
+	const USplineComponent* RingS = Ring->RingLane->Spline;
+	const float Len = S->GetSplineLength();
+	FVector4 Best(S->GetLocationAtDistanceAlongSpline(Len, ESplineCoordinateSpace::World), 0.0);
+	double BestD = BIG_NUMBER;
+	for (float D = 0.f; D <= FMath::Min(Len, 4000.f); D += 50.f)
+	{
+		const FVector P = S->GetLocationAtDistanceAlongSpline(Len - D, ESplineCoordinateSpace::World);
+		const double Dist = FVector::Dist2D(P, RingS->FindLocationClosestToWorldLocation(P, ESplineCoordinateSpace::World));
+		if (Dist < BestD)
+		{
+			BestD = Dist;
+			Best = FVector4(P, D);
+		}
+	}
+	return Crossings.Add(Key, Best);
 }
 
 float ATrafficRoundaboutController::GetExitWeight(const ASplineRoad* ExitLane) const
@@ -501,24 +559,91 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 	//    avance de la cola (seguimiento IDM). Imponerlo hacia frenar al segundo hasta casi pararse en la linea y
 	//    las entradas salian cada 6 s como minimo (capacidad de cada acceso a la mitad).
 	const float DriverFactor = FMath::Clamp(Candidate->GetDriverGapFactor(), 0.7f, 1.4f);
-	const float RequiredSec = EntryCriticalGapSec * DriverFactor * GapScale;
+	const float WaitSec = GetWorld()->GetTimeSeconds() - Req.RequestTime;
+	const float Patience = FMath::Lerp(1.f, 0.6f, FMath::Clamp((WaitSec - 12.f) / 20.f, 0.f, 1.f));
+	const float RequiredSec = EntryCriticalGapSec * DriverFactor * GapScale * Patience;
 
 	// Lo que tarda el candidato en llegar a la linea.
 	const float ToLineCm = FMath::Max(0.f, GetDistanceToEnd(Candidate, Approach) - Candidate->VehicleLengthCm * 0.5f
 		- Approach->RoundaboutStopLineDistanceCm);
 	const float CandidateEtaSec = ToLineCm / FMath::Max(300.f, Candidate->GetForwardSpeedMs() * 100.f);
 
-	if (!GapOnRing(Candidate, Approach, EntryS, CandidateEtaSec, RequiredSec))
+	// Desde la linea hasta cada anillo hay camino: un coche del anillo que llegue mientras tanto tambien cuenta.
+	const auto EtaAt = [&](double FromEndCm)
+	{
+		return CandidateEtaSec + FMath::Max(0.f, Approach->RoundaboutStopLineDistanceCm - (float)FromEndCm - 500.f) / 550.f;
+	};
+	if (!GapOnRing(Candidate, Approach, EntryS, EtaAt(0.0), RequiredSec))
 	{
 		return false;
+	}
+	// Los de dentro que van a salir se pasan al exterior poco antes de su salida: cuentan como si ya fuesen por el.
+	{
+		const ATrafficRoundaboutController* Outer = GetOuterController();
+		if (Outer->RingLane && Outer->RingLane->Spline)
+		{
+			const FVector4& X = GetCrossing(Approach, Outer);
+			const USplineComponent* OS = Outer->RingLane->Spline;
+			const float S = OS->GetDistanceAlongSplineAtSplineInputKey(OS->FindInputKeyClosestToWorldLocation(FVector(X.X, X.Y, X.Z)));
+			if (!Outer->InnerCarsClear(S, EtaAt(X.W), RequiredSec))
+			{
+				return false;
+			}
+		}
 	}
 	// Glorieta de varios carriles: quien entra al carril interior cruza los exteriores y necesita hueco tambien ahi.
 	if (YieldToRings.Num() > 0)
 	{
-		const FVector P = RingLane->Spline->GetLocationAtDistanceAlongSpline(EntryS, ESplineCoordinateSpace::World);
 		for (const ATrafficRoundaboutController* Y : YieldToRings)
 		{
-			if (Y && Y != this && !Y->AcceptsGapAt(Candidate, P, CandidateEtaSec, RequiredSec))
+			if (!Y || Y == this || !Y->RingLane || !Y->RingLane->Spline)
+			{
+				continue;
+			}
+			// Donde el acceso corta ese anillo, no donde acaba.
+			const FVector4& X = GetCrossing(Approach, Y);
+			if (!Y->AcceptsGapAt(Candidate, FVector(X.X, X.Y, X.Z), EtaAt(X.W), 0.75f * RequiredSec))
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool ATrafficRoundaboutController::InnerCarsClear(float EntryS, float CandidateEtaSec, float RequiredSec) const
+{
+	UTrafficVehicleRegistrySubsystem* Registry = UTrafficVehicleRegistrySubsystem::Get(this);
+	if (!Registry || !RingLane || !RingLane->Spline)
+	{
+		return true;
+	}
+	const USplineComponent* OS = RingLane->Spline;
+	for (const ATrafficRoundaboutController* In : InnerRings)
+	{
+		if (!In || !In->RingLane)
+		{
+			continue;
+		}
+		for (const ATrafficCar* C : Registry->GetCarsOnLane(In->RingLane))
+		{
+			const float ExitS = IsValid(C) && C->DesiredRoundaboutExitRoad ? GetExitSForExitLane(C->DesiredRoundaboutExitRoad) : -1.f;
+			if (ExitS < 0.f)
+			{
+				continue;
+			}
+			const float CarS = OS->GetDistanceAlongSplineAtSplineInputKey(OS->FindInputKeyClosestToWorldLocation(C->GetActorLocation()));
+			const float ToEntry = ForwardDeltaOnRing(CarS, NormalizeRingS(EntryS));
+			const float ToExit = ForwardDeltaOnRing(CarS, NormalizeRingS(ExitS));
+			const float V = FMath::Max(0.f, C->GetForwardSpeedMs() * 100.f);
+			// Empieza a pasarse como pronto a WinMax de su salida; si sale antes de mi entrada, o le queda lejos, no me afecta.
+			const float WinMax = FMath::Max(2500.f, 3.5f * FMath::Max(300.f, V));
+			if (ToExit <= ToEntry || ToExit - ToEntry > WinMax)
+			{
+				continue;
+			}
+			const float ArrivalSec = ToEntry / FMath::Max(400.f, V);
+			if (ToEntry < 600.f || ArrivalSec - CandidateEtaSec < 0.8f * RequiredSec)
 			{
 				return false;
 			}

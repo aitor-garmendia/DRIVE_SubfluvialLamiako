@@ -88,6 +88,10 @@ struct FTrafficNetworkSnapshot
 	void Recheck();
 	/** Carril nuevo con esos puntos. Devuelve su indice. */
 	int32 AddLane(const TArray<FVector>& Control, float LimitKmh);
+	/** Entrada corta a una glorieta que es la continuacion de un solo carril: el carril que la absorbe, o INDEX_NONE. */
+	int32 RampOwner(int32 Ramp) const;
+	/** Une la entrada a su carril: los coches ven la glorieta (y frenan) desde antes. Devuelve el carril. */
+	int32 AbsorbRamp(int32 Ramp);
 	/** Carriles que se cortan juntos con este a S cm: el y los que van en paralelo, con su distancia. */
 	void SplitGroup(int32 Lane, float S, TMap<int32, float>& Out) const;
 	/** Carriles que cambian al cortar ese grupo (para deshacer). */

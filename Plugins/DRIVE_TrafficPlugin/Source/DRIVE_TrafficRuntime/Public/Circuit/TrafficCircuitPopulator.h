@@ -76,6 +76,10 @@ public:
 	/** Nadie ocupa ese punto del carril, vaya por el carril que vaya: en bifurcaciones y cruces hay carriles uno encima de otro. */
 	bool IsSpotFree(const ASplineRoad* Road, float S, float FrontCm, float BackCm, const ATrafficCar* Ignore = nullptr) const;
 	int32 PopulateRetries = 0;
+	/** traffic.Informe N: cada N segundos, coches parados mas de 15 s (y por que), coches encima de otros y recolocados. */
+	void LogReport();
+	TMap<TWeakObjectPtr<ATrafficCar>, float> StoppedSince;
+	float NextReportSec = 0.f;
 
 protected:
 	virtual void BeginPlay() override;

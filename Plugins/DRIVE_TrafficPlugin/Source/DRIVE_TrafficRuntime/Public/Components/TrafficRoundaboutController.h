@@ -153,6 +153,14 @@ public:
 	int32 StatPlanLaneOk = 0;
 	int32 StatPlanExitKept = 0;
 	float StatsNextLogSec = 0.f;
+	/** La linea de ceda de cada entrada, fuera de todos los anillos que cruza: en las dibujadas a mano hasta un anillo interior
+	 *  quedaba a 3 m del final y los coches esperaban dentro de la glorieta. */
+	void FixStopLines();
+	/** Coches de los anillos interiores que pueden pasarse a este (para salir) antes o a la altura de EntryS. */
+	bool InnerCarsClear(float EntryS, float CandidateEtaSec, float RequiredSec) const;
+	/** Punto de cada acceso mas cercano al anillo y su distancia al final del acceso. */
+	const FVector4& GetCrossing(const ASplineRoad* Approach, const ATrafficRoundaboutController* Ring) const;
+	mutable TMap<TPair<TWeakObjectPtr<const ASplineRoad>, TWeakObjectPtr<const ATrafficRoundaboutController>>, FVector4> Crossings;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout|Debug")
 	float StatsLogIntervalSec = 60.f;
 
