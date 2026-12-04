@@ -167,6 +167,14 @@ public:
 	/** Hueco en este anillo para un coche que lo cruza o se incorpora en el punto P (desde otro carril de la glorieta). */
 	bool AcceptsGapAt(const ATrafficCar* Candidate, const FVector& P, float CandidateEtaSec, float RequiredSec) const;
 
+	/** Puntos por los que pasa quien entra a este anillo por Approach: donde cruza cada anillo de fuera y donde entra. */
+	void GetPathPoints(const ASplineRoad* Approach, TArray<FVector, TInlineAllocator<4>>& Out) const;
+	/** Otro coche con permiso anterior (en cualquier anillo de esta glorieta) que aun va a pasar a menos de RadiusCm de alguno
+	 *  de esos puntos. Sin esto, dos coches de accesos o carriles distintos entraban a la vez y se cruzaban dentro: quien va
+	 *  al anillo interior solo miraba a los que ya circulaban por los anillos que cruza. */
+	bool HasGrantedConflict(const ATrafficCar* Candidate, const ASplineRoad* Approach, const TArray<FVector, TInlineAllocator<4>>& Points,
+		float RadiusCm, float MyGrantTime) const;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout")
 	TArray<FRoundaboutEntry> Entries;
 

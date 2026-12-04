@@ -29,5 +29,7 @@ static const FTrafficFleetEntry TrafficFleet[] =
 	{ TEXT("BMWX5"), 2 },
 	{ TEXT("AudiRS4"), 2 },
 	{ TEXT("ToyotaGRYaris"), 2 },
-	{ TEXT("ScaniaS730"), 0 },   // con remolque: sin probar en glorietas y cruces
+	// Camiones (Subfluvial, 2026-12-04): Scania con remolque y la tractora sola (sin el componente de remolque).
+	{ TEXT("ScaniaS730"), 2 },
+	{ TEXT("ScaniaS730Tractora"), 1 },
 };

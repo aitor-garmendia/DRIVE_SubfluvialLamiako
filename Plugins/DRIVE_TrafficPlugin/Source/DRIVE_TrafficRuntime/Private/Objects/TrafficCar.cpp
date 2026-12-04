@@ -73,6 +73,11 @@ void ATrafficCar::BeginPlay()
 
 	// Fisica realista (antes de que el pool desactive el coche).
 	ApplyPhysicsTuning();
+	// Golpes contra otros coches y barreras: se cuentan en traffic.Informe (NotifyHit).
+	if (USkeletalMeshComponent* Body = GetMesh())
+	{
+		Body->SetNotifyRigidBodyCollision(true);
+	}
 	MeasureVehicleLengthFromMesh();
 
 	// Valores del Blueprint antes de que ningun perfil de conductor los escale.
@@ -145,6 +150,8 @@ void ATrafficCar::Tick(float DeltaTime)
 	{
 		return;
 	}
+
+	TickMergeDiagnostics();
 
 	// LOD: en modo cinematico se integra aqui el movimiento con los pedales/volante que la IA
 	// dejo en el frame anterior (igual que la fisica, que aplica los inputs en el siguiente paso).
@@ -754,7 +761,8 @@ void ATrafficCar::Tick(float DeltaTime)
 	min_cmps = FMath::Min3(min_cmps, final_safe_cmps, end_cmps);
 	// Ni a ir mas despacio para meterse detras del que va a la par: con el minimo de 45 km/h, si la autovia iba a 45 el
 	// coche no se quedaba atras nunca y llegaba al final sin hueco.
-	const float merge_cap_cmps = ComputeHighwayMergeCapCmps();
+	// Y la incorporacion: quedarse detras del que va a su altura; o, si colabora, dejar hueco al que entra.
+	const float merge_cap_cmps = FMath::Min3(ComputeHighwayMergeCapCmps(), ComputeMergeCapCmps(), ComputeMergeCoopCapCmps());
 	min_cmps = FMath::Min(min_cmps, merge_cap_cmps);
 
 	float raw_target_cmps = 0.f;
@@ -1271,7 +1279,13 @@ void ATrafficCar::Tick(float DeltaTime)
 
 	// Incorporacion en curva o corta: ceda el paso en el final del carril, sin ir a la par.
 	// Tambien cualquiera que se haya quedado parado al final sin haber podido meterse en marcha.
-	const bool bYieldMerge = bForcedMergePossible && (IsYieldMergeLane() || (LaneChangeState != ELaneChangeState::Changing && GetForwardSpeedCmps() < 200.f
+	// Modelo unico de incorporacion (TrafficCar_Merge.cpp); el de abajo queda para comparar (traffic.Merge.Nuevo 0).
+	const bool bNewMerge = bForcedMergePossible && IsNewMergeModel();
+	if (bNewMerge)
+	{
+		UpdateMerge(DeltaTime);
+	}
+	const bool bYieldMerge = !bNewMerge && bForcedMergePossible && (IsYieldMergeLane() || (LaneChangeState != ELaneChangeState::Changing && GetForwardSpeedCmps() < 200.f
 		&& SplineActor->Spline->GetSplineLength() - GetCachedDistanceAlongSpline(SplineActor->Spline) < 700.f));
 	if (bYieldMerge && SplineActor->Spline)
 	{
@@ -1310,7 +1324,7 @@ void ATrafficCar::Tick(float DeltaTime)
 		HighwayIntentLane = nullptr;
 	}
 
-	if (!bYieldMerge && (bAllowNormalLaneChange || (bForcedMergePossible && !bIntersectionProtected)))
+	if (!bYieldMerge && !bNewMerge && (bAllowNormalLaneChange || (bForcedMergePossible && !bIntersectionProtected)))
 	{
 		/*if (LaneChangeCooldown > 0.f)
 		{

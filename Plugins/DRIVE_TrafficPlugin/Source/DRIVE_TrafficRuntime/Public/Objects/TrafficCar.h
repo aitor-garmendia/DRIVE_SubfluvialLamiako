@@ -774,6 +774,67 @@ public:
 	/** Nadie llega al punto de incorporacion desde el trozo anterior del carril destino. */
 	bool IsMergeClearBehind(const ASplineRoad* TargetLane) const;
 
+	// -------- Incorporaciones, modelo unico (TrafficCar_Merge.cpp) --------
+	struct FMergeNeighbor
+	{
+		const ATrafficCar* Car = nullptr;
+		/** Parachoques a parachoques respecto a mi posicion en el carril destino; < 0 = a mi altura. */
+		float GapCm = BIG_NUMBER;
+		float SpeedCmps = 0.f;
+	};
+	static bool IsNewMergeModel();
+	static void ResetMergeStats();
+	/** Carril de aceleracion (va al lado del destino) frente a cuna o curva (se entra al final, en StopS). */
+	static bool IsMergeParallelLane(const ASplineRoad* Lane, float* OutStopS = nullptr);
+	/** Donde estaria en el carril destino de Lane: su proyeccion si va al lado, o el punto de entrada menos lo que le falta. */
+	float MergeVirtualS(const ASplineRoad* Lane, bool& bOutAlongside) const;
+	void FindMergeNeighbors(const ASplineRoad* Target, float SV, FMergeNeighbor& OutLead, FMergeNeighbor& OutLag) const;
+	bool IsMergeGapAcceptable(const FMergeNeighbor& Lead, const FMergeNeighbor& Lag, float VCmps, float Urgency, bool bLagCooperating) const;
+	void UpdateMerge(float DeltaTime);
+	void OnMergeDone(const ASplineRoad* FromLane, const FMergeNeighbor& Lag, double Now);
+	void TickMergeDiagnostics();
+	/** Mientras busca hueco: quedarse detras del que va a su altura en el destino. */
+	float ComputeMergeCapCmps() const;
+	/** El que colabora: deja delante el hueco que le han pedido. */
+	float ComputeMergeCoopCapCmps() const;
+
+	bool bMergeGapOk = false;
+	double MergeCheckSec = -1.0;
+	double MergeWaitStartSec = -1.0;
+	float MergeCapCmps = BIG_NUMBER;
+	float MergeUrgency = 0.f;
+	float MergeLeadGapCm = -1.f;
+	float MergeLagGapCm = -1.f;
+	/** Colaboracion pedida por un coche que se incorpora delante de mi. */
+	mutable TWeakObjectPtr<ATrafficCar> MergeCoopFor;
+	double MergeCoopUntil = -1.0;
+	double MergeCoopStartSec = -1.0;
+	mutable double MergeCoopBlockUntil = -1.0;
+	float MergeCoopGapCm = 0.f;
+	float MergeCoopSpeedCmps = 0.f;
+	/** Diagnostico: frenada que provoca al de detras al entrar. */
+	TWeakObjectPtr<ATrafficCar> MergeCutLag;
+	double MergeCutT0 = -1.0;
+	double MergeCutPrevT = -1.0;
+	float MergeCutPrevV = 0.f;
+	float MergeCutMaxDecel = 0.f;
+	FString MergeCutLane;
+	TWeakObjectPtr<ATrafficCar> LastHitCar;
+	double LastHitSec = -10.0;
+	double LastWorldHitSec = -10.0;
+	/** Contadores de la partida (traffic.Informe). */
+	static int32 MergeCountTotal;
+	static int32 MergeCutCount;
+	static int32 CarHitCount;
+	static int32 WorldHitCount;
+	static double MergeWaitSum;
+	static float MergeWaitMax;
+	static FString MergeWaitMaxLane;
+	static FString HitSummary;
+
+	virtual void NotifyHit(class UPrimitiveComponent* MyComp, AActor* Other, class UPrimitiveComponent* OtherComp, bool bSelfMoved,
+		FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit) override;
+
 	UPROPERTY(EditAnywhere, Category="AI|Stop")
 	float StopHaltCm = 150.f;
 
@@ -1833,7 +1894,8 @@ private:
 		float* Out_tB = nullptr) const;
 
 	float EstimateTargetOnLane(const class ASplineRoad* TargetLane, float S_Target) const;
-	bool CommitLaneChange(class ASplineRoad* TargetLane, float S_Target);
+	/** bGapChecked: el hueco ya lo ha aceptado la incorporacion (UpdateMerge): no se vuelve a pedir el de un adelantamiento. */
+	bool CommitLaneChange(class ASplineRoad* TargetLane, float S_Target, bool bGapChecked = false);
 
 	float ComputeIDMTargetSpeed_Cmps(const ASplineRoad* SplineRoad, float SafeSpeedCmps, float DeltaTime) const;
 

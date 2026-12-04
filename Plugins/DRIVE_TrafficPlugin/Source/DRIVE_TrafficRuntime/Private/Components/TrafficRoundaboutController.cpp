@@ -577,6 +577,15 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 	{
 		return false;
 	}
+	// Otro con permiso anterior que va a pasar por donde yo voy a pasar (otro acceso u otro carril del mismo acceso).
+	{
+		TArray<FVector, TInlineAllocator<4>> Mine;
+		GetPathPoints(Approach, Mine);
+		if (HasGrantedConflict(Candidate, Approach, Mine, 1200.f, Req.bGranted ? Req.GrantedTime : BIG_NUMBER))
+		{
+			return false;
+		}
+	}
 	// Los de dentro que van a salir se pasan al exterior poco antes de su salida: cuentan como si ya fuesen por el.
 	{
 		const ATrafficRoundaboutController* Outer = GetOuterController();
@@ -602,13 +611,81 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 			}
 			// Donde el acceso corta ese anillo, no donde acaba.
 			const FVector4& X = GetCrossing(Approach, Y);
-			if (!Y->AcceptsGapAt(Candidate, FVector(X.X, X.Y, X.Z), EtaAt(X.W), 0.75f * RequiredSec))
+			// Con el hueco completo: con el 75 % los que iban al anillo interior se cruzaban con los del exterior.
+			if (!Y->AcceptsGapAt(Candidate, FVector(X.X, X.Y, X.Z), EtaAt(X.W), RequiredSec))
 			{
 				return false;
 			}
 		}
 	}
 	return true;
+}
+
+void ATrafficRoundaboutController::GetPathPoints(const ASplineRoad* Approach, TArray<FVector, TInlineAllocator<4>>& Out) const
+{
+	Out.Reset();
+	if (!Approach || !Approach->Spline)
+	{
+		return;
+	}
+	for (const ATrafficRoundaboutController* Y : YieldToRings)
+	{
+		if (Y && Y != this && Y->RingLane && Y->RingLane->Spline)
+		{
+			const FVector4& X = GetCrossing(Approach, Y);
+			Out.Add(FVector(X.X, X.Y, X.Z));
+		}
+	}
+	Out.Add(Approach->Spline->GetLocationAtDistanceAlongSpline(Approach->Spline->GetSplineLength(), ESplineCoordinateSpace::World));
+}
+
+bool ATrafficRoundaboutController::HasGrantedConflict(const ATrafficCar* Candidate, const ASplineRoad* Approach,
+	const TArray<FVector, TInlineAllocator<4>>& Points, float RadiusCm, float MyGrantTime) const
+{
+	const UWorld* W = GetWorld();
+	if (!W || Points.Num() == 0)
+	{
+		return false;
+	}
+	const float Now = W->GetTimeSeconds();
+	const ATrafficRoundaboutController* Outer = GetOuterController();
+	TArray<const ATrafficRoundaboutController*, TInlineAllocator<4>> Group;
+	Group.Add(Outer);
+	for (const ATrafficRoundaboutController* In : Outer->InnerRings)
+	{
+		if (In) { Group.AddUnique(In); }
+	}
+	TArray<FVector, TInlineAllocator<4>> Other;
+	for (const ATrafficRoundaboutController* C : Group)
+	{
+		for (const FRoundaboutRequest& R : C->Requests)
+		{
+			const ATrafficCar* O = R.Car.Get();
+			const ASplineRoad* A = R.ApproachLane.Get();
+			// Solo los que tienen el permiso desde antes que yo; los de mi mismo acceso van delante en el peloton.
+			if (!R.bGranted || !O || O == Candidate || !A || A == Approach || R.GrantedTime >= MyGrantTime)
+			{
+				continue;
+			}
+			// Aun por pasar: en su acceso, o recien entrado (cruzando los anillos).
+			if (O->SplineActor != A && Now - R.GrantedTime > 3.f)
+			{
+				continue;
+			}
+			C->GetPathPoints(A, Other);
+			for (const FVector& P : Points)
+			{
+				for (const FVector& Q : Other)
+				{
+					if (FVector::DistSquared2D(P, Q) < FMath::Square(RadiusCm))
+					{
+						return true;
+					}
+				}
+			}
+		}
+	}
+	return false;
 }
 
 bool ATrafficRoundaboutController::InnerCarsClear(float EntryS, float CandidateEtaSec, float RequiredSec) const

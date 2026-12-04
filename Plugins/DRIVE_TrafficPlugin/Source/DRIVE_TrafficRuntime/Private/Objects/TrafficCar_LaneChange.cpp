@@ -683,7 +683,7 @@ float ATrafficCar::EstimateTargetOnLane(const ASplineRoad* TargetLane, float S_T
 	return FMath::Min(v_front * 1.05f, v_free);
 }
 
-bool ATrafficCar::CommitLaneChange(ASplineRoad* TargetLane, float S_Target)
+bool ATrafficCar::CommitLaneChange(ASplineRoad* TargetLane, float S_Target, bool bGapChecked)
 {
 	CSV_SCOPED_TIMING_STAT(TrafficAI, CommitLaneChange);
 	if (!TargetLane || !TargetLane->VehicleList || !TargetLane->Spline) return false;
@@ -826,6 +826,13 @@ bool ATrafficCar::CommitLaneChange(ASplineRoad* TargetLane, float S_Target)
 
 	const float CurrentProjectedTargetS =
 		GetCachedDistanceAlongSpline(TargetLane->Spline);
+
+	bool bDangerousLaneChangeMetric = false;
+	float DangerousLaneChangeValue = BIG_NUMBER;
+	// Incorporacion con el hueco ya aceptado: los margenes de abajo son los de un adelantamiento (13-28 m a 50 km/h)
+	// y con trafico denso no se daban nunca.
+	if (!bGapChecked)
+	{
 
 	const float CommitOccupancyWindowCm =
 		bForcedMergeCase
@@ -1010,9 +1017,6 @@ bool ATrafficCar::CommitLaneChange(ASplineRoad* TargetLane, float S_Target)
 	const float MySpeedCmps =
 		MoveComp ? FMath::Max(0.f, GetForwardSpeedCmps()) : 0.f;
 
-	bool bDangerousLaneChangeMetric = false;
-	float DangerousLaneChangeValue = BIG_NUMBER;
-
 	if (FrontCar && FrontCar->IsPoolActive())
 	{
 		float FrontRearS = 0.f;
@@ -1122,6 +1126,8 @@ bool ATrafficCar::CommitLaneChange(ASplineRoad* TargetLane, float S_Target)
 					FMath::Min(DangerousLaneChangeValue, GapBackCm);
 			}
 		}
+	}
+
 	}
 
 	bCurrentLaneChangeByObstacle = bObstacleCase;
@@ -1522,6 +1528,10 @@ bool ATrafficCar::IsYieldMergeLane() const
 	{
 		return false;
 	}
+	if (IsNewMergeModel())
+	{
+		return !IsMergeParallelLane(L, &YieldMergeStopS);
+	}
 	if (YieldMergeRoad.Get() == L)
 	{
 		return bYieldMergeRoad;
@@ -1566,6 +1576,10 @@ bool ATrafficCar::IsYieldMergeLane() const
 
 bool ATrafficCar::IsYieldMergeClear() const
 {
+	if (IsNewMergeModel())
+	{
+		return bMergeGapOk;
+	}
 	UTrafficVehicleRegistrySubsystem* Registry = GetRegistry();
 	const ASplineRoad* Target = SplineActor ? SplineActor->MergeTargetLane : nullptr;
 	if (!Registry || !Target || !Target->Spline || !GetWorld())
@@ -1890,6 +1904,11 @@ bool ATrafficCar::ShouldCooperateAtMerge(float& OutSpeedFactor, float& OutExtraH
 	OutSpeedFactor = 1.0f;
 	OutExtraHeadwaySec = 0.0f;
 	OutBrakeStrength = 0.0f;
+	// Con el modelo nuevo colabora quien se lo pide el que entra (ComputeMergeCoopCapCmps).
+	if (IsNewMergeModel())
+	{
+		return false;
+	}
 
 	if (!bEnableCooperativeMerge || !SplineActor || !SplineActor->Spline || !SplineActor->VehicleList || !MoveComp)
 	{

@@ -777,18 +777,22 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	const float MyOS = OS->GetDistanceAlongSplineAtSplineInputKey(OS->FindInputKeyClosestToWorldLocation(GetActorLocation()));
 	const float DistToExit = FMath::Fmod(ExitS - MyOS + 2.f * OLen, OLen);
 	const float V = FMath::Max(300.f, GetForwardSpeedCmps());
-	// Ventana: entre ~1,2 s y ~3,5 s antes de la salida (y no mas de media vuelta).
-	const float WinMin = FMath::Max(600.f, 1.2f * V);
-	const float WinMax = FMath::Min(0.5f * OLen, FMath::Max(2500.f, 3.5f * V));
+	// Ventana: entre ~2,5 s y ~6 s antes de la salida (y no mas de media vuelta). Con 1,2-3,5 s y el punto de llegada a
+	// 4 m, el coche llegaba al exterior a 4-10 m de la salida y giraba 35 grados de golpe: en Artaza (salida Eje71D_M0,
+	// 9 m despues de la entrada Nuevo_004) se salian de la glorieta contra el bordillo.
+	const float Lead = FMath::Max(800.f, 1.0f * V);
+	const float WinMin = FMath::Max(Lead + 800.f, 2.5f * V);
+	const float WinMax = FMath::Min(0.5f * OLen, FMath::Max(4000.f, 6.f * V));
 	if (DistToExit < WinMin || DistToExit > WinMax)
 	{
 		return false;
 	}
 	RingTransferLastTrySec = Now;
-	const float TargetS = FMath::Fmod(MyOS + FMath::Max(400.f, 0.6f * V), OLen);
+	// Diagonal larga (a 8 m o 1 s por delante): cruzar 4 m de carril en 4 m de avance era girar en seco.
+	const float TargetS = FMath::Fmod(MyOS + Lead, OLen);
 	const FVector TargetP = OS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
-	// Cede al carril exterior como si entrase en el (hueco critico reducido: ya va en marcha y en paralelo).
-	const float RequiredSec = 0.6f * Outer->EntryCriticalGapSec * FMath::Clamp(GetDriverGapFactor(), 0.7f, 1.4f);
+	// Cede al carril exterior como si entrase en el (hueco critico algo reducido: ya va en marcha y en paralelo).
+	const float RequiredSec = 0.8f * Outer->EntryCriticalGapSec * FMath::Clamp(GetDriverGapFactor(), 0.7f, 1.4f);
 	if (!Outer->AcceptsGapAt(this, TargetP, 0.f, RequiredSec))
 	{
 		return false;

@@ -37,6 +37,7 @@ ATrafficCircuitPopulator::ATrafficCircuitPopulator()
 void ATrafficCircuitPopulator::BeginPlay()
 {
 	Super::BeginPlay();
+	ATrafficCar::ResetMergeStats();
 
 	// Banco de pruebas de dinamica vehicular: sustituye al trafico.
 	if (FParse::Param(FCommandLine::Get(), TEXT("TrafficVehicleTest")))
@@ -632,8 +633,15 @@ void ATrafficCircuitPopulator::LogReport()
 		Total += G.Value;
 		if (Text.Len() < 1500) { Text += FString::Printf(TEXT(" | %s: %d"), *G.Key, G.Value); }
 	}
-	UE_LOG(LogTrafficPopulator, Display, TEXT("INFORME t=%.0f coches=%d lejos=%d parados_15s=%d encima=%d recolocados=%d%s%s"),
-		Now, Cars.Num(), Far, Total, Over, RecoveredCount, *Pairs, *Text);
+	UE_LOG(LogTrafficPopulator, Display, TEXT("INFORME t=%.0f coches=%d lejos=%d parados_15s=%d encima=%d recolocados=%d choques=%d golpes_pared=%d incorporaciones=%d espera_media=%.1f espera_max=%.0f(%s) cortes=%d%s%s"),
+		Now, Cars.Num(), Far, Total, Over, RecoveredCount, ATrafficCar::CarHitCount, ATrafficCar::WorldHitCount,
+		ATrafficCar::MergeCountTotal, ATrafficCar::MergeCountTotal ? ATrafficCar::MergeWaitSum / ATrafficCar::MergeCountTotal : 0.0,
+		ATrafficCar::MergeWaitMax, *ATrafficCar::MergeWaitMaxLane, ATrafficCar::MergeCutCount, *Pairs, *Text);
+	if (!ATrafficCar::HitSummary.IsEmpty())
+	{
+		UE_LOG(LogTrafficPopulator, Display, TEXT("GOLPES (carril/carril, carril#pared):%s"), *ATrafficCar::HitSummary);
+		ATrafficCar::HitSummary.Reset();
+	}
 }
 
 void ATrafficCircuitPopulator::RecoverCrashedCars()
