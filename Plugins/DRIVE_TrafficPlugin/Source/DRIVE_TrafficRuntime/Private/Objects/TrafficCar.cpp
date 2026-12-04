@@ -2556,12 +2556,12 @@ bool ATrafficCar::IsLeaderUsable(const USplineComponent* Spline, const ATrafficC
 		// Ademas tiene que estar fisicamente delante y cerca: al cruzar un cruce, varios coches ya estan
 		// asignados al carril de salida con S recortada a ~0 aunque sigan en la caja, y no deben frenarse entre si
 		// (de eso se encarga el sensor frontal, que mira posiciones reales).
-		const float OverlapLimitCm = VehicleLengthCm + FMath::Max(Leader->VehicleLengthCm, 100.f);
+		const float OverlapLimitCm = VehicleLengthCm + FMath::Max(Leader->VehicleLengthCm, 100.f) + Leader->TrailerRearExtraCm;
 		if (gap > -OverlapLimitCm)
 		{
 			const FVector ToLeader = Leader->GetActorLocation() - GetActorLocation();
 			const float Ahead = FVector::DotProduct(ToLeader, GetActorForwardVector());
-			const float HalfSum = 0.5f * (VehicleLengthCm + Leader->VehicleLengthCm);
+			const float HalfSum = 0.5f * VehicleLengthCm + Leader->GetRearHalfLengthCm();
 			if (Ahead > 0.f && ToLeader.Size2D() < HalfSum + 250.f)
 			{
 				OutGapCm = FMath::Max(1.f, Ahead - HalfSum);
@@ -2630,7 +2630,7 @@ void ATrafficCar::GatherVehicleData(EUpdateMode Mode)
 
 	if (Mode == EUpdateMode::Register)
 	{
-		SplineActor->VehicleList->RegisterVehicle(this, DistanceAlongSpline, SpeedMs, HalfLength);
+		SplineActor->VehicleList->RegisterVehicle(this, DistanceAlongSpline, SpeedMs, HalfLength, TrailerRearExtraCm);
 		bRegisteredInVehicleList = true;
 	}
 
@@ -2638,7 +2638,7 @@ void ATrafficCar::GatherVehicleData(EUpdateMode Mode)
 	{
 		if (bRegisteredInVehicleList)
 		{
-			SplineActor->VehicleList->UpdateVehicleData(this, DistanceAlongSpline, SpeedMs, HalfLength);
+			SplineActor->VehicleList->UpdateVehicleData(this, DistanceAlongSpline, SpeedMs, HalfLength, TrailerRearExtraCm);
 		}
 	}
 }
@@ -3071,7 +3071,7 @@ ATrafficCar* ATrafficCar::ResolveEffectiveLeader() const
 
 			OtherRearS =
 				ClampSOnLane(
-					OtherCenterS - OtherHalfLen,
+					OtherCenterS - OtherHalfLen - OtherCar->TrailerRearExtraCm,
 					LaneLen,
 					bLoop
 				);

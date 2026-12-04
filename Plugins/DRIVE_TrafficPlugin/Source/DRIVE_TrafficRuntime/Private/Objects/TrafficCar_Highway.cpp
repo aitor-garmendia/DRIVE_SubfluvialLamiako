@@ -97,7 +97,9 @@ namespace
 		if (Pred && Pred != Self && List->GetVehicleBounds(Pred, R, F))
 		{
 			Back.Car = Pred;
-			Back.GapCm = Fwd(F, CenterS - HalfLenCm);
+			// Con remolque, mi parte trasera esta mas atras que medio camion.
+			const ATrafficCar* SelfCar = Cast<ATrafficCar>(Self);
+			Back.GapCm = Fwd(F, CenterS - HalfLenCm - (SelfCar ? SelfCar->TrailerRearExtraCm : 0.f));
 			Back.SpeedCmps = ProjectedSpeedOnSpline(Lane->Spline, FMath::Clamp(F, 0.f, Len), Pred->GetVelocity());
 		}
 
@@ -317,7 +319,7 @@ bool ATrafficCar::EvaluateHighwayLaneChange(const ASplineRoad* Target, float& Ou
 	float AccNewFollowerAfter = 0.f;
 	if (TB.Car)
 	{
-		const float GapToTF = TF.Car ? TB.GapCm + VehicleLengthCm + TF.GapCm : BIG_NUMBER;
+		const float GapToTF = TF.Car ? TB.GapCm + VehicleLengthCm + TrailerRearExtraCm + TF.GapCm : BIG_NUMBER;
 		const float Before = Idm(TB.Car, TB.SpeedCmps, GapToTF, TF.SpeedCmps);
 		AccNewFollowerAfter = Idm(TB.Car, TB.SpeedCmps, TB.GapCm, V);
 		DeltaNew = AccNewFollowerAfter - Before;
@@ -326,7 +328,7 @@ bool ATrafficCar::EvaluateHighwayLaneChange(const ASplineRoad* Target, float& Ou
 	if (CB.Car)
 	{
 		const float Before = Idm(CB.Car, CB.SpeedCmps, CB.GapCm, V);
-		const float GapToCF = CF.Car ? CB.GapCm + VehicleLengthCm + CF.GapCm : BIG_NUMBER;
+		const float GapToCF = CF.Car ? CB.GapCm + VehicleLengthCm + TrailerRearExtraCm + CF.GapCm : BIG_NUMBER;
 		const float After = Idm(CB.Car, CB.SpeedCmps, GapToCF, CurLeaderV);
 		DeltaOld = After - Before;
 	}

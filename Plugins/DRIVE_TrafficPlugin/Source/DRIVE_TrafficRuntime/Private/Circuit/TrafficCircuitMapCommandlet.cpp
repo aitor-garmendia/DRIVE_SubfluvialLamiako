@@ -24,6 +24,7 @@
 #include "Circuit/TrafficCircuitMapCommandlet.h"
 
 #include "Circuit/TrafficCircuitPopulator.h"
+#include "Circuit/TrafficFleet.h"
 #include "Circuit/TrafficRoadSurfaceActor.h"
 #include "Circuit/TrafficSignActor.h"
 #include "Components/DirectionalLightComponent.h"
@@ -1442,11 +1443,14 @@ namespace CircuitES
 		{
 			Pop->SetActorLabel(TEXT("Trafico"));
 			Pop->NumCars = 120;
-			// Los 5 coches con ficha tecnica real (los Tourism/Van antiguos vuelcan: el usuario los va a sustituir).
-			for (const TCHAR* C : { TEXT("SeatLeon"), TEXT("AudiRS4"), TEXT("NissanQashqai"), TEXT("VWGolfGTI"), TEXT("VWCaddy") })
+			// Cada coche se repite segun su peso: el populador elige al azar (los Tourism/Van antiguos vuelcan y no salen).
+			for (const FTrafficFleetEntry& E : TrafficFleet)
 			{
-				Pop->CarClasses.Add(TSoftClassPtr<ATrafficCar>(FSoftObjectPath(FString::Printf(
-					TEXT("/Game/TrafficSystem/Blueprints/Vehicle/BP_TrafficCar_%s.BP_TrafficCar_%s_C"), C, C))));
+				for (int32 i = 0; i < E.Weight; ++i)
+				{
+					Pop->CarClasses.Add(TSoftClassPtr<ATrafficCar>(FSoftObjectPath(FString::Printf(
+						TEXT("/Game/TrafficSystem/Blueprints/Vehicle/BP_TrafficCar_%s.BP_TrafficCar_%s_C"), E.Name, E.Name))));
+				}
 			}
 			Pop->MaxOpenNetworkCars = 450;
 			for (const TSharedPtr<FJsonValue>& V : Doc->GetArrayField(TEXT("entradas")))

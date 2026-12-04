@@ -81,6 +81,7 @@ private:
 	/** Sin los registros de prueba (posicion de todos los coches 5 veces por segundo, detectores...): para conducir. */
 	bool bQuiet = false;
 	float DurationSec = 60.f;
+	float LastTrailerLogTime = -10.f;
 	float Elapsed = 0.f;
 	bool bSetup = false;
 	bool bFinished = false;

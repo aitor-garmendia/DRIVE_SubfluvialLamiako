@@ -17,6 +17,7 @@
 #include "HAL/PlatformMisc.h"
 #include "Objects/TrafficTunnelZone.h"
 #include "Components/BoxComponent.h"
+#include "Components/TrafficTrailerComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
@@ -109,6 +110,13 @@ ATrafficCar* ATrafficHighwayScenario::SpawnCarOn(ASplineRoad* Lane, float SCm, f
 	{
 		Cls = LoadClass<ATrafficCar>(nullptr, ClassPath(TEXT("VWCaddy")));
 	}
+	else if (CarRole == TEXT("camion"))
+	{
+		// Diagnostico: -TrafficTruckClass=SeatLeon pone otro vehiculo en el papel del camion.
+		FString TruckName = TEXT("ScaniaS730");
+		FParse::Value(FCommandLine::Get(), TEXT("TrafficTruckClass="), TruckName);
+		Cls = LoadClass<ATrafficCar>(nullptr, ClassPath(*TruckName));
+	}
 	else if (CarRole == TEXT("rapido") || CarRole == TEXT("solo"))
 	{
 		Cls = LoadClass<ATrafficCar>(nullptr, ClassPath(TEXT("SeatLeon")));
@@ -177,6 +185,17 @@ void ATrafficHighwayScenario::Setup()
 		SpawnCar(TEXT("Autovia_Der_Resto"), 40000.f, 80.f, TEXT("lento"), 80.f, true);
 		SpawnCar(TEXT("Autovia_Der_Resto"), 15000.f, 110.f, TEXT("rapido"));
 		DurationSec = FMath::Max(DurationSec, 70.f);
+	}
+	else if (S == TEXT("avcamion"))
+	{
+		// Dos camiones con remolque por el carril derecho y cinco coches mas rapidos por detras.
+		SpawnCar(TEXT("Autovia_Der_Resto"), 40000.f, 80.f, TEXT("camion"), 88.f, true);
+		SpawnCar(TEXT("Autovia_Der_Resto"), 48000.f, 80.f, TEXT("camion"), 80.f, true);
+		for (int32 i = 0; i < 5; ++i)
+		{
+			SpawnCar(TEXT("Autovia_Der_Resto"), 30000.f - 4500.f * i, 110.f, TEXT("detras"));
+		}
+		DurationSec = FMath::Max(DurationSec, 80.f);
 	}
 	else if (S == TEXT("avderecha"))
 	{
@@ -517,8 +536,21 @@ void ATrafficHighwayScenario::CameraTick()
 		return;
 	}
 	const FVector Fwd = Subject->GetActorForwardVector();
-	const FVector Eye = Subject->GetActorLocation() - Fwd * 4000.f - Subject->GetActorRightVector() * 1200.f + FVector(0, 0, 2200.f);
-	const FVector Look = Subject->GetActorLocation() + Fwd * 2500.f;
+	FVector Eye = Subject->GetActorLocation() - Fwd * 4000.f - Subject->GetActorRightVector() * 1200.f + FVector(0, 0, 2200.f);
+	FVector Look = Subject->GetActorLocation() + Fwd * 2500.f;
+	if (const UTrafficTrailerComponent* Trailer = Subject->FindComponentByClass<UTrafficTrailerComponent>())
+	{
+		// Camion: de costado y por detras, para ver el enganche y las ruedas del remolque.
+		Eye = Subject->GetActorLocation() - Fwd * 2600.f - Subject->GetActorRightVector() * 1500.f + FVector(0, 0, 700.f);
+		Look = Subject->GetActorLocation() - Fwd * 500.f + FVector(0, 0, 100.f);
+		if (Elapsed - LastTrailerLogTime > 2.f)
+		{
+			LastTrailerLogTime = Elapsed;
+			UE_LOG(LogTrafficHighway, Display, TEXT("AUTOVIA camion %.0f s: %.1f km/h, articulacion %.1f grados, largo %.0f cm, sobresale %.0f cm, remolques %d"),
+				Elapsed, Subject->GetForwardSpeedMs() * 3.6f, Trailer->GetArticulationDeg(), Subject->VehicleLengthCm,
+				Subject->TrailerRearExtraCm, UTrafficTrailerComponent::GetNumTrailers());
+		}
+	}
 	const FRotator Rot = (Look - Eye).Rotation();
 	PC->GetPawn()->SetActorLocationAndRotation(Eye, Rot, false, nullptr, ETeleportType::TeleportPhysics);
 	PC->SetControlRotation(Rot);

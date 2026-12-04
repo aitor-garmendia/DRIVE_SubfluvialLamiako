@@ -97,7 +97,7 @@ void ATrafficCar::SetPlayerExtraLanes(const TArray<ASplineRoad*>& Lanes)
 	{
 		if (L && !PlayerExtraLanes.Contains(L) && L->VehicleList && L->Spline)
 		{
-			L->VehicleList->RegisterVehicle(this, GetCachedDistanceAlongSpline(L->Spline), GetForwardSpeedMs(), VehicleLengthCm * 0.5f);
+			L->VehicleList->RegisterVehicle(this, GetCachedDistanceAlongSpline(L->Spline), GetForwardSpeedMs(), VehicleLengthCm * 0.5f, TrailerRearExtraCm);
 		}
 	}
 	PlayerExtraLanes = Lanes;
@@ -211,7 +211,7 @@ void ATrafficCar::UpdatePlayerLane(float DeltaTime)
 	{
 		if (L && L->VehicleList && L->Spline)
 		{
-			L->VehicleList->UpdateVehicleData(this, GetCachedDistanceAlongSpline(L->Spline), GetForwardSpeedMs(), VehicleLengthCm * 0.5f);
+			L->VehicleList->UpdateVehicleData(this, GetCachedDistanceAlongSpline(L->Spline), GetForwardSpeedMs(), VehicleLengthCm * 0.5f, TrailerRearExtraCm);
 		}
 	}
 }

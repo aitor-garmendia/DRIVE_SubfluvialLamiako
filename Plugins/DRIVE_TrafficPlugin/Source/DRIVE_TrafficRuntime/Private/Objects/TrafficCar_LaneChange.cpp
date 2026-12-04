@@ -1206,7 +1206,7 @@ void ATrafficCar::FinalizeLaneChange()
 	CurrentLaneEnterTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
 	CurrentLaneEnterS = FinalS;
 
-	SplineActor->VehicleList->RegisterVehicle(this, FinalS, SpeedMs, HalfLength);
+	SplineActor->VehicleList->RegisterVehicle(this, FinalS, SpeedMs, HalfLength, TrailerRearExtraCm);
 	bRegisteredInVehicleList = true;
 
 	SplineActor->VehicleList->UpdateAndSort();

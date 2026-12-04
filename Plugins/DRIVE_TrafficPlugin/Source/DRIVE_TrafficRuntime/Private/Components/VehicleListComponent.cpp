@@ -50,7 +50,7 @@ void UVehicleListComponent::EnsureSorted() const
 	const_cast<UVehicleListComponent*>(this)->UpdateAndSort();
 }
 
-void UVehicleListComponent::RegisterVehicle(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm)
+void UVehicleListComponent::RegisterVehicle(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm, float RearExtraCm)
 {
 	if (!IsValid(Vehicle) || IndexByVehicle.Contains(Vehicle))
 	{
@@ -62,13 +62,14 @@ void UVehicleListComponent::RegisterVehicle(AActor* Vehicle, float DistanceAlong
 	Node.Distance = DistanceAlongSpline;
 	Node.Speed = Speedms;
 	Node.HalfLengthCm = HalfLengthCm;
+	Node.RearExtraCm = RearExtraCm;
 
 	const int32 Idx = Vehicles.Add(Node);
 	IndexByVehicle.Add(Vehicle, Idx);
 	bOrderDirty = true;
 }
 
-void UVehicleListComponent::UpdateVehicleData(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm)
+void UVehicleListComponent::UpdateVehicleData(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm, float RearExtraCm)
 {
 	if (!IsValid(Vehicle))
 	{
@@ -81,6 +82,7 @@ void UVehicleListComponent::UpdateVehicleData(AActor* Vehicle, float DistanceAlo
 		Node.Distance = DistanceAlongSpline;
 		Node.Speed = Speedms;
 		Node.HalfLengthCm = HalfLengthCm;
+		Node.RearExtraCm = RearExtraCm;
 		bOrderDirty = true;
 	}
 }
@@ -421,7 +423,7 @@ bool UVehicleListComponent::GetVehicleBounds(AActor* Vehicle, float& OutRearS, f
 	{
 		if (Entry.Vehicle.IsValid() && Entry.Vehicle.Get() == Vehicle)
 		{
-			OutRearS = Entry.Distance - Entry.HalfLengthCm;
+			OutRearS = Entry.Distance - Entry.HalfLengthCm - Entry.RearExtraCm;
 			OutFrontS = Entry.Distance + Entry.HalfLengthCm;
 			return true;
 		}

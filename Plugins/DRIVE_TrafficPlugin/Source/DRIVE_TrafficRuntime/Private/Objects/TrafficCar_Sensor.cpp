@@ -9,6 +9,7 @@
 // acceso con ceda) y, a igualdad, el que esta mas cerca del punto de conflicto.
 
 #include "Objects/TrafficCar.h"
+#include "Components/TrafficTrailerComponent.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 #include "Objects/SplineRoad.h"
@@ -219,7 +220,9 @@ float ATrafficCar::ComputeForwardSensorCapCmps(float CurrentSpeedCmps)
 
 	// ---- Coches cercanos que tocan la trayectoria ----
 	TArray<ATrafficCar*> Nearby;
-	Registry->QueryCarsInRadius(Front + Fwd * (0.5f * LookAhead), 0.5f * LookAhead + 800.f, Nearby);
+	// (con remolques, el centro del camion puede estar a 14 m de la parte trasera del conjunto)
+	const float QueryMarginCm = UTrafficTrailerComponent::GetNumTrailers() > 0 ? 1800.f : 800.f;
+	Registry->QueryCarsInRadius(Front + Fwd * (0.5f * LookAhead), 0.5f * LookAhead + QueryMarginCm, Nearby);
 
 	const float MyHalfW = SensorHalfWidthCm(this);
 	float BestGap = BIG_NUMBER;
@@ -243,7 +246,25 @@ float ATrafficCar::ComputeForwardSensorCapCmps(float CurrentSpeedCmps)
 		const float OHalfW = SensorHalfWidthCm(Other);
 		const float OHalfL = Other->VehicleLengthCm * 0.5f;
 		const float Off = FMath::Max(0.f, OHalfL - OHalfW);
-		const FVector Circles[3] = { OLoc, OLoc + OFwd * Off, OLoc - OFwd * Off };
+		TArray<FVector, TInlineAllocator<12>> Circles;
+		Circles.Add(OLoc);
+		Circles.Add(OLoc + OFwd * Off);
+		Circles.Add(OLoc - OFwd * Off);
+		// Remolque: circulos cada ~2,5 m a lo largo de donde esta de verdad (en una curva no va detras en linea recta).
+		if (const UTrafficTrailerComponent* Trailer = Other->TrailerComponent.Get())
+		{
+			FVector TC, TF;
+			float TH = 0.f;
+			if (Trailer->GetTrailerFootprint(TC, TF, TH))
+			{
+				const float Reach = FMath::Max(0.f, TH - OHalfW);
+				const int32 Num = 6;
+				for (int32 k = 0; k < Num; ++k)
+				{
+					Circles.Add(TC + TF * FMath::Lerp(-Reach, Reach, k / float(Num - 1)));
+				}
+			}
+		}
 		const float Contact = MyHalfW + OHalfW + SensorLateralMarginCm;
 		const float Contact2 = Contact * Contact;
 

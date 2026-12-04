@@ -199,7 +199,7 @@ float ATrafficCar::ApplyStartReactionDelay(float DesiredCmps, float CurrentCmps,
 	if (const ATrafficCar* Leader = VehicleLeader)
 	{
 		const float CenterGapCm = FVector::Dist2D(Leader->GetActorLocation(), GetActorLocation())
-			- 0.5f * (VehicleLengthCm + Leader->VehicleLengthCm);
+			- 0.5f * VehicleLengthCm - Leader->GetRearHalfLengthCm();
 		bLeaderBlocking = CenterGapCm < 800.f && Leader->GetForwardSpeedCmps() < 50.f;
 	}
 	const bool bPrevLeaderBlocking = bStartPrevLeaderBlocking;

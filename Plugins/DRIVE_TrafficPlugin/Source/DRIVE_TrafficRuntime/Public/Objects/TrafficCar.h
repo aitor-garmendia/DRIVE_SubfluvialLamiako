@@ -831,6 +831,15 @@ public:
 	float LastLaneChangeS = -BIG_NUMBER;
 	float GetHalfVehicleLengthCm() const { return VehicleLengthCm * 0.5f; }
 
+	/** Lo que sobresale el remolque por detras del camion (cm); 0 sin remolque. Lo escribe UTrafficTrailerComponent. */
+	UPROPERTY(Transient, VisibleAnywhere, Category="Traffic|Trailer")
+	float TrailerRearExtraCm = 0.f;
+
+	TWeakObjectPtr<class UTrafficTrailerComponent> TrailerComponent;
+
+	/** Del centro del vehiculo a su parte trasera, con el remolque. */
+	float GetRearHalfLengthCm() const { return VehicleLengthCm * 0.5f + TrailerRearExtraCm; }
+
 	UPROPERTY(VisibleAnywhere, Category="Traffic|LaneChange")
 	ELaneChangeState LaneChangeState = ELaneChangeState::None;
 

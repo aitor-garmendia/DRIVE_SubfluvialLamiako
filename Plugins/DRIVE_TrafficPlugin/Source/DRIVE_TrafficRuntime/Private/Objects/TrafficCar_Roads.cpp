@@ -293,7 +293,7 @@ void ATrafficCar::CommitRoadTransition(ASplineRoad* TargetRoad, float EntryS)
 	const float SpeedMs = GetForwardSpeedMs();
 	const float HalfLengthCm = VehicleLengthCm * 0.5f;
 
-	SplineActor->VehicleList->RegisterVehicle(this, SafeEntryS, SpeedMs, HalfLengthCm);
+	SplineActor->VehicleList->RegisterVehicle(this, SafeEntryS, SpeedMs, HalfLengthCm, TrailerRearExtraCm);
 	bRegisteredInVehicleList = true;
 
 	// 6) Forzamos orden inmediato y reacquirimos líder
@@ -495,7 +495,7 @@ bool ATrafficCar::CommitRoadTransitionExplicitS(ASplineRoad* TargetRoad, float E
 	const float HalfLengthCm = VehicleLengthCm * 0.5f;
 	CurrentLaneEnterTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
 	CurrentLaneEnterS = SafeEntryS;
-	SplineActor->VehicleList->RegisterVehicle(this, SafeEntryS, SpeedMs, HalfLengthCm);
+	SplineActor->VehicleList->RegisterVehicle(this, SafeEntryS, SpeedMs, HalfLengthCm, TrailerRearExtraCm);
 	bRegisteredInVehicleList = true;
 
 	SplineActor->VehicleList->UpdateAndSort();

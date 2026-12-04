@@ -21,6 +21,10 @@ struct FVehicleNode
 	// Semilongitud del vehículo en cm
 	UPROPERTY()
 	float HalfLengthCm = 0.f;
+
+	// Lo que sobresale ademas por detras (remolque)
+	UPROPERTY()
+	float RearExtraCm = 0.f;
 };
 
 UCLASS( ClassGroup=(Traffic), meta=(BlueprintSpawnableComponent) )
@@ -37,10 +41,10 @@ protected:
 
 public:	
 	UFUNCTION(BlueprintCallable)
-	void RegisterVehicle(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm);
+	void RegisterVehicle(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm, float RearExtraCm = 0.f);
 
 	UFUNCTION(BlueprintCallable)
-	void UpdateVehicleData(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm);
+	void UpdateVehicleData(AActor* Vehicle, float DistanceAlongSpline, float Speedms, float HalfLengthCm, float RearExtraCm = 0.f);
 
 	UFUNCTION(BlueprintCallable)
 	void UpdateAndSort();
