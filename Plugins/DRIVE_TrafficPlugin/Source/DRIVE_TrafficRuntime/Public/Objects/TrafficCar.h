@@ -1830,7 +1830,9 @@ private:
 
 	void InitKinematicGeometry();
 	void TickKinematicMotion(float DeltaTime);
-	bool TraceKinematicGround(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal) const;
+	bool TraceKinematicGround(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal, bool bAllowProfile = true) const;
+	/** Altura del suelo segun el perfil precalculado del carril (traffic.LOD.SueloPerfil). false: hay que trazar. */
+	bool SampleLaneGroundProfile(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal) const;
 	void MeasureRideHeightIfGrounded(float DeltaTime);
 
 	// ================= Performance / Tick splitting =================

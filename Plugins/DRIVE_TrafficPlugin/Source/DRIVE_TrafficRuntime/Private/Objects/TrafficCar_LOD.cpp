@@ -30,6 +30,112 @@ static TAutoConsoleVariable<int32> CVarTrafficFarOverlaps(
 	TEXT("0: no; vuelven a generarlos al pasar a fisica. Hace falta si algun volumen o TrafficSpawnArea debe notar coches lejanos."),
 	ECVF_Default);
 
+// Suelo de los coches en modo simple: perfil de alturas de cada carril (una muestra cada 2 m, trazada una vez) en lugar
+// de una traza por coche cada 0,1 s (~50 trazas por fotograma con ~300 coches, 0,5-0,8 ms con la busqueda del punto mas
+// cercano del carril). Se calcula la primera vez que lo pide un coche, como mucho un carril por fotograma. Si el coche
+// no va por su carril (cambiando, recolocado) o falta el dato, se traza como antes.
+static TAutoConsoleVariable<int32> CVarTrafficGroundProfile(
+	TEXT("traffic.LOD.SueloPerfil"), 1,
+	TEXT("1: los coches en modo simple leen la altura del suelo de un perfil precalculado de su carril. 0: trazan cada vez (lo de antes)."),
+	ECVF_Default);
+
+namespace
+{
+	struct FLaneGroundProfile
+	{
+		static constexpr float StepCm = 200.f;
+		TArray<float> Z;
+		TArray<FVector3f> Normal;
+		TBitArray<> bValid;
+	};
+
+	TMap<TWeakObjectPtr<const ASplineRoad>, FLaneGroundProfile> GGroundProfiles;
+	TWeakObjectPtr<const UWorld> GGroundProfilesWorld;
+	uint64 GGroundProfileBuiltFrame = MAX_uint64;
+
+	/** Perfil del carril; nullptr si aun no esta (y este fotograma ya se calculo otro). */
+	const FLaneGroundProfile* GetLaneGroundProfile(const ASplineRoad* Lane, const UWorld* World)
+	{
+		if (GGroundProfilesWorld.Get() != World)
+		{
+			GGroundProfiles.Reset();
+			GGroundProfilesWorld = World;
+		}
+		if (const FLaneGroundProfile* Found = GGroundProfiles.Find(Lane))
+		{
+			return Found;
+		}
+		if (GGroundProfileBuiltFrame == GFrameCounter)
+		{
+			return nullptr;
+		}
+		GGroundProfileBuiltFrame = GFrameCounter;
+
+		const USplineComponent* Spline = Lane->Spline;
+		const float Len = Spline->GetSplineLength();
+		const int32 Num = FMath::FloorToInt(Len / FLaneGroundProfile::StepCm) + 2;
+		FLaneGroundProfile& P = GGroundProfiles.Add(Lane);
+		P.Z.SetNumUninitialized(Num);
+		P.Normal.SetNumUninitialized(Num);
+		P.bValid.Init(false, Num);
+
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(TrafficGroundProfile), false);
+		FCollisionObjectQueryParams ObjectParams;
+		ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+		for (int32 i = 0; i < Num; ++i)
+		{
+			const FVector OnLane = Spline->GetLocationAtDistanceAlongSpline(FMath::Min(i * FLaneGroundProfile::StepCm, Len), ESplineCoordinateSpace::World);
+			P.Z[i] = OnLane.Z;
+			P.Normal[i] = FVector3f::UpVector;
+			FHitResult Hit;
+			if (!World->LineTraceSingleByObjectType(Hit, OnLane + FVector(0.f, 0.f, 150.f), OnLane - FVector(0.f, 0.f, 800.f), ObjectParams, Params))
+			{
+				continue;   // sin suelo: el coche traza por su cuenta (como antes)
+			}
+			P.bValid[i] = true;
+			// Misma regla que la traza: lejos de la altura del carril es otro nivel o una pieza oculta; vale el carril.
+			if (FMath::Abs(Hit.ImpactPoint.Z - OnLane.Z) <= 200.0)
+			{
+				P.Z[i] = Hit.ImpactPoint.Z;
+				P.Normal[i] = FVector3f(Hit.ImpactNormal.Z > 0.3f ? Hit.ImpactNormal.GetSafeNormal() : FVector::UpVector);
+			}
+		}
+		return &P;
+	}
+}
+
+bool ATrafficCar::SampleLaneGroundProfile(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal) const
+{
+	const ASplineRoad* Lane = SplineActor;
+	const UWorld* World = GetWorld();
+	if (!Lane || !Lane->Spline || !World || CVarTrafficGroundProfile.GetValueOnGameThread() == 0)
+	{
+		return false;
+	}
+	const float S = GetCachedDistanceAlongSpline(Lane->Spline);
+	const FVector OnLane = Lane->Spline->GetLocationAtDistanceAlongSpline(S, ESplineCoordinateSpace::World);
+	// Fuera de su carril (cambio de carril, recolocado, otro nivel): mejor la traza.
+	if (FVector::Dist2D(OnLane, AtLocation) > 200.0 || FMath::Abs(AtLocation.Z - OnLane.Z) > 300.0)
+	{
+		return false;
+	}
+	const FLaneGroundProfile* P = GetLaneGroundProfile(Lane, World);
+	if (!P || P->Z.Num() < 2)
+	{
+		return false;
+	}
+	const float F = FMath::Clamp(S / FLaneGroundProfile::StepCm, 0.f, float(P->Z.Num() - 1) - KINDA_SMALL_NUMBER);
+	const int32 I = FMath::FloorToInt(F);
+	if (!P->bValid[I] || !P->bValid[I + 1])
+	{
+		return false;
+	}
+	const float A = F - I;
+	OutPoint = FVector(AtLocation.X, AtLocation.Y, FMath::Lerp(P->Z[I], P->Z[I + 1], A));
+	OutNormal = FVector(A < 0.5f ? P->Normal[I] : P->Normal[I + 1]);
+	return true;
+}
+
 void ATrafficCar::SetFarOverlapEvents(bool bFar)
 {
 	if (bFar)
@@ -299,12 +405,17 @@ void ATrafficCar::InitKinematicGeometry()
 	}
 }
 
-bool ATrafficCar::TraceKinematicGround(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal) const
+bool ATrafficCar::TraceKinematicGround(const FVector& AtLocation, FVector& OutPoint, FVector& OutNormal, bool bAllowProfile) const
 {
 	const UWorld* World = GetWorld();
 	if (!World)
 	{
 		return false;
+	}
+
+	if (bAllowProfile && SampleLaneGroundProfile(AtLocation, OutPoint, OutNormal))
+	{
+		return true;
 	}
 
 	// Empezar poco por encima para no impactar con el techo de un tunel.
@@ -373,7 +484,8 @@ void ATrafficCar::MeasureRideHeightIfGrounded(float DeltaTime)
 	}
 
 	FVector Point, Normal;
-	if (TraceKinematicGround(GetActorLocation(), Point, Normal))
+	// Altura medida con traza real: el perfil va por el centro del carril y aqui importa el centimetro.
+	if (TraceKinematicGround(GetActorLocation(), Point, Normal, false))
 	{
 		const float Measured = FVector::DotProduct(GetActorLocation() - Point, Normal);
 		if (Measured > -100.f && Measured < 200.f)
