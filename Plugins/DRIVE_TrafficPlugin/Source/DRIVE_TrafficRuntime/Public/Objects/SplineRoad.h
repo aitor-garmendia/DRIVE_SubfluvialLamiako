@@ -119,6 +119,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Graph")
 	bool bOpenEnd = false;
 
+	/** Sin fisica: los coches de trafico van siempre en modo simple (sin fisica) por este carril y al acercarse a el.
+	 *  Para tramos donde el firme del diseno tiene escalones en los que los coches con fisica se enganchan o vuelcan:
+	 *  en modo simple siguen el carril y la altura del suelo y pasan el escalon como un resalto. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Graph")
+	bool bNoPhysicsTraffic = false;
+
 	/** Tramos del carril dentro de un tunel: pares (S inicio, S fin) en cm. Los rellena ATrafficTunnelZone al empezar
 	 *  la partida (o un importador de red). Los usan los faros (obligatorios en tuneles) sin consultas fisicas. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Tunnel")

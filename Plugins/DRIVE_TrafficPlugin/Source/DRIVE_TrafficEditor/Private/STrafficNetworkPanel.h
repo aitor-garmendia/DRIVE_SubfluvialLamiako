@@ -109,6 +109,8 @@ private:
 	enum class EEnd : uint8 { Continue, Merge, Out };
 	EEnd EndOf(int32 Lane) const;
 	void SetEnd(EEnd End);
+	/** Marca o desmarca el carril como "Sin fisica" (los coches van en modo simple por el). */
+	void SetNoPhysics(int32 Lane, bool bOn);
 	/** Incorporacion a mitad de un carril: por Point. Con hueco, crea el tramo que se le arrima. */
 	void ConnectMerge(int32 From, int32 To, const FVector& Point, bool bNewStretch = false);
 	/** Arrastrando desde mitad de un carril: es un desvio si el carril ya sigue, o si desde su final no se llega. */

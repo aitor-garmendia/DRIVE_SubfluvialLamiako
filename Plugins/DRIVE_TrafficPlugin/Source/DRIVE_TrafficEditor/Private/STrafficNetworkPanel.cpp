@@ -237,6 +237,14 @@ void STrafficNetworkPanel::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8.f, 4.f))
+					+ SWrapBox::Slot().VAlign(VAlign_Center)
+					[
+						SNew(SCheckBox)
+						.ToolTipText(LOCTEXT("NoPhysTip", "Los coches van sin física (modo simple) por este carril y al acercarse a él. Para tramos con escalones del firme en los que se atascan o vuelcan: siguen el carril y la altura del suelo."))
+						.IsChecked_Lambda([this] { return Alive(Selected) && Net.Lanes[Selected].bNoPhysics ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+						.OnCheckStateChanged_Lambda([this](ECheckBoxState S) { SetNoPhysics(Selected, S == ECheckBoxState::Checked); })
+						[ SNew(STextBlock).Text(LOCTEXT("NoPhys", "Sin física")) ]
+					]
 					+ SWrapBox::Slot().VAlign(VAlign_Center) [ SNew(STextBlock).Text(LOCTEXT("EndLabel", "Al final:")) ]
 					+ SWrapBox::Slot()
 					[
@@ -660,6 +668,7 @@ FText STrafficNetworkPanel::Details() const
 	}
 	if (Alive(L.MergeTarget)) { T += TEXT("\nSe incorpora a: ") + Net.Lanes[L.MergeTarget].Name; }
 	if (!L.Rule.IsEmpty()) { T += TEXT("\nSeñal: ") + L.Rule; }
+	if (L.bNoPhysics) { T += TEXT("\nSin f\u00edsica: los coches van en modo simple"); }
 	if (L.Faults.Num()) { T += TEXT("\nFallos: ") + FString::Join(L.Faults, TEXT("; ")); }
 	return FText::FromString(T);
 }
@@ -2295,6 +2304,18 @@ void STrafficNetworkPanel::FinishDrawing()
 	Select(New, false);
 }
 
+void STrafficNetworkPanel::SetNoPhysics(int32 InLane, bool bOn)
+{
+	if (!Alive(InLane) || Net.Lanes[InLane].bNoPhysics == bOn || !CanEdit())
+	{
+		return;
+	}
+	PushUndo({ InLane });
+	Net.Lanes[InLane].bNoPhysics = bOn;
+	Net.Lanes[InLane].bPropsEdited = true;
+	AfterEdit(bOn ? LOCTEXT("NoPhysOn", "Carril sin física: los coches van en modo simple.") : LOCTEXT("NoPhysOff", "Carril con física normal."));
+}
+
 void STrafficNetworkPanel::Erase(int32 InLane)
 {
 	if (!Alive(InLane))
@@ -2618,6 +2639,7 @@ FString STrafficNetworkPanel::TestCommand(const TArray<FString>& A)
 	if (A[0] == TEXT("herramienta") && A.Num() >= 2) { SetTool((ETrafficTool)FMath::Clamp(FCString::Atoi(*A[1]), 0, 3)); return State(); }
 	if (A[0] == TEXT("deshacer")) { Undo(); return State(); }
 	if (A[0] == TEXT("guardar")) { SaveEdits(); return State(); }
+	if (A[0] == TEXT("sinfisica") && A.Num() >= 3) { const int32 L = Find(A[1]); if (L == INDEX_NONE) { return TEXT("no existe"); } SetNoPhysics(L, A[2] != TEXT("0")); return Details().ToString() + State(); }
 	if (A[0] == TEXT("leer")) { Reload(); return State(); }
 	if (A[0] == TEXT("arriba")) { ViewFromAbove(); return State(); }
 	if (A[0] == TEXT("ver") && A.Num() >= 2) { Select(Find(A[1]), true); return Details().ToString() + State(); }

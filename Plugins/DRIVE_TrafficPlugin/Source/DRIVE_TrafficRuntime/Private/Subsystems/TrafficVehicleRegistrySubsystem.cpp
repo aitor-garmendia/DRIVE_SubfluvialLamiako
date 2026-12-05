@@ -48,6 +48,32 @@ namespace
 	// A menos hercios solo en mitad de un carril: con 10 Hz un coche avanza ~2 m por paso y se saltaba los conectores de
 	// 1,5 m (entrada a Eje31D_T0 desde Eje120D_M1/M2, 2026-12-05: coches atravesados que habia que recolocar). Cerca del
 	// final del carril, cambiando de carril o incorporandose, cada fotograma.
+	// Carril marcado "Sin fisica" (o se va a entrar en uno en menos de 40 m): el coche va en modo simple.
+	bool WantsNoPhysics(const ATrafficCar* Car)
+	{
+		const ASplineRoad* Lane = Car->SplineActor;
+		if (!Lane || !Lane->Spline)
+		{
+			return false;
+		}
+		if (Lane->bNoPhysicsTraffic || (Lane->MergeTargetLane && Lane->MergeTargetLane->bNoPhysicsTraffic))
+		{
+			return true;
+		}
+		const float Left = Lane->Spline->GetSplineLength() - Car->GetCachedDistanceAlongSpline(Lane->Spline);
+		if (Left < 4000.f)
+		{
+			for (const ASplineRoad* Nx : Lane->NextRoads)
+			{
+				if (Nx && Nx->bNoPhysicsTraffic)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	bool CanTickSlowly(const ATrafficCar* Car)
 	{
 		const ASplineRoad* Lane = Car->SplineActor;
@@ -375,9 +401,14 @@ void UTrafficVehicleRegistrySubsystem::UpdateSimulationLOD()
 			}
 		}
 
+		const bool bNoPhysicsZone = bEnabled && !Car->bNeverUseKinematicLOD && !Car->IsPlayerControlled() && WantsNoPhysics(Car);
 		if (!bEnabled || Car->bNeverUseKinematicLOD)
 		{
 			bWantKinematic = false;
+		}
+		else if (bNoPhysicsZone)
+		{
+			bWantKinematic = true;
 		}
 		else if (bForceKinematic)
 		{
@@ -403,7 +434,8 @@ void UTrafficVehicleRegistrySubsystem::UpdateSimulationLOD()
 		// Volver a fisica es prioritario (el coche se acerca al jugador): no se limita.
 		const bool bIsSwitchToPhysics = Car->IsKinematicLOD() && !bWantKinematic;
 
-		if (bWantKinematic != Car->IsKinematicLOD() && (bIsSwitchToPhysics || Switches < MaxSwitches))
+		// Entrar en un carril "Sin fisica" tampoco espera turno: si no, llegaba al escalon con fisica.
+		if (bWantKinematic != Car->IsKinematicLOD() && (bIsSwitchToPhysics || bNoPhysicsZone || Switches < MaxSwitches))
 		{
 			Car->SetKinematicLOD(bWantKinematic);
 			++Switches;

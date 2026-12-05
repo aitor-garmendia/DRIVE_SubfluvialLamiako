@@ -45,6 +45,8 @@ struct FTrafficLaneInfo
 	TWeakObjectPtr<ASplineRoad> Actor;
 	bool bClosed = false;
 	bool bOpenEnd = false;
+	/** Carril "Sin fisica" (ASplineRoad::bNoPhysicsTraffic). */
+	bool bNoPhysics = false;
 	bool bEmptyLink = false;
 	bool bDeleted = false;
 	// Cambios sin guardar

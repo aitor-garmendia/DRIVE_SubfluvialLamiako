@@ -107,6 +107,7 @@ void FTrafficNetworkSnapshot::Build(const TArray<ASplineRoad*>& Roads)
 		Resample(L);
 		L.LimitKmh = R.LaneSpeedLimitKmh;
 		L.bOpenEnd = R.bOpenEnd;
+		L.bNoPhysics = R.bNoPhysicsTraffic;
 		L.Kind = R.bIsRoundaboutRing ? ETrafficLaneKind::RoundaboutRing
 			: (R.bIsRoundaboutApproach || R.bIsRoundaboutExit) ? ETrafficLaneKind::RoundaboutLink
 			: R.bIsForcedMergeLane ? ETrafficLaneKind::Merge
@@ -790,6 +791,7 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 			Road->LaneSpeedLimitKmh = L.LimitKmh;
 			Road->bOverrideSpeedLimit = true;
 			Road->bOpenEnd = L.bOpenEnd;
+			Road->bNoPhysicsTraffic = L.bNoPhysics;
 			TouchedProps.Add(L.Name);
 		}
 		if (L.bSidesEdited)
@@ -954,6 +956,7 @@ bool FTrafficNetworkSnapshot::WriteSidecar() const
 			TSharedPtr<FJsonObject> O = MakeShared<FJsonObject>();
 			O->SetNumberField(TEXT("speed"), L.LimitKmh);
 			O->SetBoolField(TEXT("open_end"), L.bOpenEnd);
+			O->SetBoolField(TEXT("sin_fisica"), L.bNoPhysics);
 			Props->SetObjectField(L.Name, O);
 		}
 	}
