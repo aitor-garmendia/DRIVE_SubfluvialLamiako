@@ -194,6 +194,9 @@ void ATrafficCar::DeactivateToPool()
 		SetKinematicLOD(false);
 	}
 
+	// Vuelve a actualizarse cada fotograma (el registro lo baja otra vez si sale lejos y sin verse).
+	SetActorTickInterval(0.f);
+
 	bReturnToPoolRequested = false;
 	PendingNextRoad = nullptr;
 	PendingTargetLane = nullptr;

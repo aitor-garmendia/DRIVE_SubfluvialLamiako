@@ -4,6 +4,8 @@
 #include "Objects/TrafficCar.h"
 #include "Objects/TrafficLog.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "HAL/IConsoleManager.h"
+#include "Components/SkeletalMeshComponent.h"
 CSV_DEFINE_CATEGORY(TrafficAI, true);
 DEFINE_LOG_CATEGORY(LogTrafficCar);
 #include "Kismet/KismetMathLibrary.h"
@@ -20,6 +22,15 @@ DEFINE_LOG_CATEGORY(LogTrafficCar);
 #include "TrafficCarPrivate.h"
 
 using namespace TrafficCarPrivate;
+
+// Insights, Subfluvial 2026-12-05: la malla esqueletica (ruedas) de los coches con fisica se animaba aunque no se
+// viera (AlwaysTickPoseAndRefreshBones), ~4 ms por fotograma con 26 coches. Solo es aspecto: la fisica de Chaos no
+// depende de la pose. Se lee al empezar la partida.
+static TAutoConsoleVariable<int32> CVarTrafficAnimOnlyVisible(
+	TEXT("traffic.Coches.AnimSoloVisibles"), 1,
+	TEXT("1: las ruedas de los coches solo se animan cuando se ven (OnlyTickPoseWhenRendered). 0: siempre, como el Blueprint."),
+	ECVF_Default);
+
 
 namespace
 {
@@ -77,6 +88,10 @@ void ATrafficCar::BeginPlay()
 	if (USkeletalMeshComponent* Body = GetMesh())
 	{
 		Body->SetNotifyRigidBodyCollision(true);
+		if (CVarTrafficAnimOnlyVisible.GetValueOnGameThread() != 0)
+		{
+			Body->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+		}
 	}
 	MeasureVehicleLengthFromMesh();
 

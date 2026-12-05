@@ -21,6 +21,47 @@ CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 
 DECLARE_CYCLE_STAT(TEXT("TrafficCar Kinematic Motion"), STAT_TrafficCarKinematic, STATGROUP_Game);
 
+// Insights, Subfluvial 2026-12-05 (352 de 378 coches en modo simple): cada movimiento de un coche lejano recalculaba sus
+// solapes (UpdateOverlaps + consulta de fisica), ~2-3 ms por fotograma, y nada los usa: los avisos de solape del coche
+// estan vacios y el "estoy dentro de otro coche" (IsOverlappingOtherTrafficCar) hace su propia consulta.
+static TAutoConsoleVariable<int32> CVarTrafficFarOverlaps(
+	TEXT("traffic.LOD.SolapesLejos"), 0,
+	TEXT("1: los coches en modo simple (lejos, sin fisica) siguen generando eventos de solape al moverse (lo de antes). ")
+	TEXT("0: no; vuelven a generarlos al pasar a fisica. Hace falta si algun volumen o TrafficSpawnArea debe notar coches lejanos."),
+	ECVF_Default);
+
+void ATrafficCar::SetFarOverlapEvents(bool bFar)
+{
+	if (bFar)
+	{
+		if (CVarTrafficFarOverlaps.GetValueOnGameThread() != 0)
+		{
+			return;
+		}
+		KinematicOverlapComps.Reset();
+		TInlineComponentArray<UPrimitiveComponent*> Prims(this);
+		for (UPrimitiveComponent* P : Prims)
+		{
+			if (P && P->GetGenerateOverlapEvents())
+			{
+				KinematicOverlapComps.Add(P);
+				P->SetGenerateOverlapEvents(false);
+			}
+		}
+	}
+	else
+	{
+		for (const TWeakObjectPtr<UPrimitiveComponent>& P : KinematicOverlapComps)
+		{
+			if (P.IsValid())
+			{
+				P->SetGenerateOverlapEvents(true);
+			}
+		}
+		KinematicOverlapComps.Reset();
+	}
+}
+
 // ================= Registro / caches =================
 
 UTrafficVehicleRegistrySubsystem* ATrafficCar::GetRegistry() const
@@ -434,6 +475,7 @@ void ATrafficCar::SetKinematicLOD(bool bEnable)
 		// esqueletal (animacion + RefreshBoneTransforms) era ~1/3 del coste en el benchmark.
 		// Se mantienen colision y overlaps (TrafficSpawnArea usa IsOverlappingActor).
 		VehicleMesh->SetComponentTickEnabled(false);
+		SetFarOverlapEvents(true);
 
 		bKinematicHasGround = TraceKinematicGround(GetActorLocation(), KinematicGroundPoint, KinematicGroundNormal);
 		KinematicGroundTraceTimer = 0.f;
@@ -463,6 +505,7 @@ void ATrafficCar::SetKinematicLOD(bool bEnable)
 
 		bKinematicLOD = false;
 
+		SetFarOverlapEvents(false);
 		VehicleMesh->SetComponentTickEnabled(true);
 		VehicleMesh->SetSimulatePhysics(true);
 		VehicleMesh->SetPhysicsLinearVelocity(Velocity);
@@ -487,7 +530,8 @@ void ATrafficCar::TickKinematicMotion(float DeltaTime)
 		return;
 	}
 
-	const float Dt = FMath::Min(DeltaTime, 0.1f);
+	// Hasta 0,25 s: lejos y sin verse el coche se actualiza a 10-20 Hz (traffic.LOD.TickLejos) y recibe el tiempo acumulado.
+	const float Dt = FMath::Min(DeltaTime, 0.25f);
 	const UTrafficSettings* Settings = UTrafficSettings::Get();
 
 	// --- Inputs, con las tasas de subida/bajada configuradas en el componente de Chaos ---

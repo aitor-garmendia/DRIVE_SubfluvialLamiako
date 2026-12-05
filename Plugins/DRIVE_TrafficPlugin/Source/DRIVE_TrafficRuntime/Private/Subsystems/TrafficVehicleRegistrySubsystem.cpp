@@ -27,6 +27,39 @@ static TAutoConsoleVariable<int32> CVarTrafficLODForceKinematic(
 	TEXT("1 = fuerza todos los coches a modo cinematico (para depurar el modelo cinematico)."),
 	ECVF_Cheat);
 
+// Insights, Subfluvial 2026-12-05: con ~350 coches en modo simple, cada uno se movia (y arrastraba sus 5 piezas) y
+// pensaba en cada fotograma, aunque estuviera a km o detras de la camara: ~4 ms entre recolocar piezas y lanzar ticks.
+// Lejos y sin verse, el coche se actualiza a menos hercios (el motor le pasa el tiempo acumulado, asi que avanza igual).
+// APAGADO por defecto: medido en el Subfluvial (2026-12-05, mismas condiciones, trazas A/B) no ahorra nada; con el
+// actualizandose a intervalos hubo mas ticks de coche por fotograma (230 frente a 204), no menos. Queda para investigar.
+static TAutoConsoleVariable<int32> CVarTrafficFarTick(
+	TEXT("traffic.LOD.TickLejos"), 0,
+	TEXT("1: los coches en modo simple que no se ven se actualizan menos veces por segundo (segun distancia). 0: cada fotograma."),
+	ECVF_Default);
+static TAutoConsoleVariable<float> CVarTrafficFarTickNearM(
+	TEXT("traffic.LOD.TickLejosDesdeM"), 250.f,
+	TEXT("Distancia (m) a partir de la cual un coche simple que no se ve pasa a 20 Hz."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTrafficFarTickFarM(
+	TEXT("traffic.LOD.TickLejosMuyLejosM"), 1000.f,
+	TEXT("Distancia (m) a partir de la cual pasa a 10 Hz."), ECVF_Default);
+
+namespace
+{
+	// A menos hercios solo en mitad de un carril: con 10 Hz un coche avanza ~2 m por paso y se saltaba los conectores de
+	// 1,5 m (entrada a Eje31D_T0 desde Eje120D_M1/M2, 2026-12-05: coches atravesados que habia que recolocar). Cerca del
+	// final del carril, cambiando de carril o incorporandose, cada fotograma.
+	bool CanTickSlowly(const ATrafficCar* Car)
+	{
+		const ASplineRoad* Lane = Car->SplineActor;
+		if (!Lane || !Lane->Spline || Lane->bIsForcedMergeLane || Car->LaneChangeState != ELaneChangeState::None)
+		{
+			return false;
+		}
+		const float Left = Lane->Spline->GetSplineLength() - Car->GetCachedDistanceAlongSpline(Lane->Spline);
+		return Left > 3000.f + FMath::Max(0.f, Car->GetForwardSpeedCmps()) * 1.f;
+	}
+}
+
 UTrafficVehicleRegistrySubsystem* UTrafficVehicleRegistrySubsystem::Get(const UObject* WorldContext)
 {
 	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
@@ -321,6 +354,10 @@ void UTrafficVehicleRegistrySubsystem::UpdateSimulationLOD()
 	NumKinematic = 0;
 	NumPhysics = 0;
 
+	const bool bFarTick = CVarTrafficFarTick.GetValueOnGameThread() != 0;
+	const float FarTickNearSq = FMath::Square(CVarTrafficFarTickNearM.GetValueOnGameThread() * 100.f);
+	const float FarTickFarSq = FMath::Square(CVarTrafficFarTickFarM.GetValueOnGameThread() * 100.f);
+
 	for (ATrafficCar* Car : GetActiveCars())
 	{
 		if (!IsValid(Car))
@@ -329,6 +366,14 @@ void UTrafficVehicleRegistrySubsystem::UpdateSimulationLOD()
 		}
 
 		bool bWantKinematic = Car->IsKinematicLOD();
+		float MinDistSq = BIG_NUMBER;
+		{
+			const FVector CarLoc = Car->GetActorLocation();
+			for (const FVector& P : ViewPoints)
+			{
+				MinDistSq = FMath::Min(MinDistSq, FVector::DistSquared(CarLoc, P));
+			}
+		}
 
 		if (!bEnabled || Car->bNeverUseKinematicLOD)
 		{
@@ -345,13 +390,6 @@ void UTrafficVehicleRegistrySubsystem::UpdateSimulationLOD()
 		}
 		else
 		{
-			const FVector CarLoc = Car->GetActorLocation();
-			float MinDistSq = BIG_NUMBER;
-			for (const FVector& P : ViewPoints)
-			{
-				MinDistSq = FMath::Min(MinDistSq, FVector::DistSquared(CarLoc, P));
-			}
-
 			if (Car->IsKinematicLOD())
 			{
 				bWantKinematic = MinDistSq > ExitDistSq;
@@ -369,6 +407,20 @@ void UTrafficVehicleRegistrySubsystem::UpdateSimulationLOD()
 		{
 			Car->SetKinematicLOD(bWantKinematic);
 			++Switches;
+		}
+
+		// Frecuencia de actualizacion: cada fotograma con fisica, cerca o a la vista; menos lejos y sin verse.
+		float Interval = 0.f;
+		if (bFarTick && Car->IsKinematicLOD() && ViewPoints.Num() > 0 && !Car->IsPlayerControlled()
+			&& MinDistSq > FarTickNearSq && !Car->WasRecentlyRendered(0.3f) && CanTickSlowly(Car))
+		{
+			Interval = MinDistSq > FarTickFarSq ? 0.1f : 0.05f;
+		}
+		const float Current = Car->GetActorTickInterval();
+		if (Interval <= 0.f ? Current > 0.f : (Current <= 0.f || FMath::Abs(Current - Interval) > 0.02f))
+		{
+			// Con un poco de dispersion, para que no se actualicen todos en el mismo fotograma.
+			Car->SetActorTickInterval(Interval > 0.f ? Interval * FMath::FRandRange(0.85f, 1.15f) : 0.f);
 		}
 
 		if (Car->IsKinematicLOD())

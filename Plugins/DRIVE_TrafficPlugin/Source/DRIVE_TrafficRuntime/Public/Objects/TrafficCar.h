@@ -1813,6 +1813,10 @@ private:
 	double KinematicExitBlockedSinceSec = -1.0;
 	double LastPhysicsResumeSec = -1.0;
 
+	/** Componentes que generaban eventos de solape antes de pasar a modo simple (se les devuelven al volver a fisica). */
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> KinematicOverlapComps;
+	void SetFarOverlapEvents(bool bFar);
+
 	// Estado del controlador de pedales
 	float PedalIntegralCmps2 = 0.f;
 	float LastPedalCmd = 0.f;          // >0 acelerador, <0 freno
