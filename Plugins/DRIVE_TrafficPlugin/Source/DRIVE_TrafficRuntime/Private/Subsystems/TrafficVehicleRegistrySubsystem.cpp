@@ -30,11 +30,10 @@ static TAutoConsoleVariable<int32> CVarTrafficLODForceKinematic(
 // Insights, Subfluvial 2026-12-05: con ~350 coches en modo simple, cada uno se movia (y arrastraba sus 5 piezas) y
 // pensaba en cada fotograma, aunque estuviera a km o detras de la camara: ~4 ms entre recolocar piezas y lanzar ticks.
 // Lejos y sin verse, el coche se actualiza a menos hercios (el motor le pasa el tiempo acumulado, asi que avanza igual).
-// APAGADO por defecto: la medida A/B del 2026-12-05 no fue concluyente. La primera traza de cada par activaba
-// "stat namedevents" a la vez y perdia parte de los contadores, asi que los ticks por fotograma no eran comparables;
-// el tiempo de fotograma no cambio de forma clara. Para medirlo bien: activar stat namedevents antes de las dos trazas.
+// Medido 2026-12-05 (Subfluvial, 326 coches, trazas sin/con/sin con stat namedevents activado antes): hilo de juego
+// 23,6 -> 19,8 ms, ticks de coche 320 -> 194 por fotograma; 14 min sin coches caidos ni recolocados.
 static TAutoConsoleVariable<int32> CVarTrafficFarTick(
-	TEXT("traffic.LOD.TickLejos"), 0,
+	TEXT("traffic.LOD.TickLejos"), 1,
 	TEXT("1: los coches en modo simple que no se ven se actualizan menos veces por segundo (segun distancia). 0: cada fotograma."),
 	ECVF_Default);
 static TAutoConsoleVariable<float> CVarTrafficFarTickNearM(
