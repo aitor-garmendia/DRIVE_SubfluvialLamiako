@@ -164,13 +164,16 @@ float ATrafficCar::MergeVirtualS(const ASplineRoad* Lane, bool& bOutAlongside) c
 		return -BIG_NUMBER;
 	}
 	const float SL = GetCachedDistanceAlongSpline(Lane->Spline);
-	if (SL >= G.StartS && SL <= G.StopS + 100.f)
+	// Pasado el punto de espera tambien se usa su sitio real en el destino. Antes se quedaba congelado en EntryTS: un coche
+	// ya metido 18 m en la cuna veia "delante" a los del destino que tenia detras y no entraba nunca (Eje33D_M1 -> M0_M3b,
+	// 2026-12-05: coche parado a 28 m de 40, cola de 150 coches hasta el tunel de Eje31D_T3).
+	if (SL >= G.StartS)
 	{
 		const float ST = GetCachedDistanceAlongSpline(T->Spline);
 		const FVector OnT = T->Spline->GetLocationAtDistanceAlongSpline(ST, ESplineCoordinateSpace::World);
 		if (FVector::DistSquared2D(OnT, GetActorLocation()) < FMath::Square(650.0))
 		{
-			bOutAlongside = true;
+			bOutAlongside = SL <= G.StopS + 100.f;
 			return ST;
 		}
 	}
@@ -366,7 +369,12 @@ void ATrafficCar::UpdateMerge(float DeltaTime)
 	FMergeNeighbor Lead, Lag;
 	FindMergeNeighbors(T, SV, Lead, Lag);
 	const bool bLagCoop = Lag.Car && Lag.Car->MergeCoopFor.Get() == this && Now < Lag.Car->MergeCoopUntil;
-	bMergeGapOk = IsMergeGapAcceptable(Lead, Lag, V, MergeUrgency, bLagCoop);
+	// Ya pasado el punto de espera, el coche esta medio metido en el destino (cuna en que los carriles se juntan): el de
+	// detras no puede adelantarle y se para detras. Esperar a que haya hueco detras era un bloqueo mutuo (Eje33D_M1 ->
+	// M0_M3b, 2026-12-04: 96 coches de cola en el tunel). Si el de detras va despacio, manda el que ya esta dentro.
+	const bool bPastStop = !G.bParallel && ToStop < -100.f;
+	const bool bLagYields = bPastStop && Lag.Car && Lag.SpeedCmps < 300.f && Lag.GapCm > -VehicleLengthCm;
+	bMergeGapOk = IsMergeGapAcceptable(Lead, bLagYields ? FMergeNeighbor() : Lag, V, MergeUrgency, bLagCoop);
 	MergeLeadGapCm = Lead.Car ? Lead.GapCm : -1.f;
 	MergeLagGapCm = Lag.Car ? Lag.GapCm : -1.f;
 

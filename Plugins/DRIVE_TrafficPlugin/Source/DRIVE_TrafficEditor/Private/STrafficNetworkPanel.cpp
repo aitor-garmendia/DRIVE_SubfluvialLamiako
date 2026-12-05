@@ -838,6 +838,20 @@ bool STrafficNetworkPanel::CanEdit()
 		Status = LOCTEXT("InPlay", "Para la partida antes de cambiar carriles.");
 		return false;
 	}
+	// Red leida durante una partida que ya acabo: los cambios irian a un mundo que ya no existe y "Guardar" no guardaba
+	// nada (2026-12-05: un carril borrado tres veces volvia a salir). Se vuelve a leer antes del primer cambio. Durante
+	// la partida no se puede editar, asi que lo normal es que no haya nada que perder.
+	if (Net.IsStale())
+	{
+		const bool bLost = Net.HasUnsaved();
+		Net = FTrafficNetworkSnapshot();   // sin cambios: Reload no pregunta por guardarlos (no se podria)
+		Reload();
+		if (bLost)
+		{
+			Status = LOCTEXT("Stale", "Esos cambios se hicieron sobre la red de la partida, que ya se cerró, y no se podían guardar. Se ha vuelto a leer la red: repítelos.");
+			return false;
+		}
+	}
 	return true;
 }
 

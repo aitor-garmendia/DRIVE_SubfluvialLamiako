@@ -107,6 +107,8 @@ struct FTrafficNetworkSnapshot
 	/** El carril deja de ser de un cruce: pasa a normal (o a lo que fuera ademas). */
 	void LeaveJunction(int32 Lane);
 	bool HasUnsaved() const;
+	/** Se leyo de una partida que ya termino (o de un mundo que ya no existe): no se puede guardar ahi. */
+	bool IsStale() const;
 	/** Lleva los cambios a los actores y guarda el mapa de trafico, con copia del anterior. OutError vacio si va bien. */
 	bool Save(FString& OutError);
 

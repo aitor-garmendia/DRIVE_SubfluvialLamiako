@@ -577,6 +577,12 @@ void FTrafficNetworkSnapshot::AtDistance(int32 Lane, float S, FVector& OutP, FVe
 	}
 }
 
+bool FTrafficNetworkSnapshot::IsStale() const
+{
+	const UWorld* W = SourceWorld.Get();
+	return !Lanes.IsEmpty() && (!W || W->WorldType == EWorldType::PIE);
+}
+
 bool FTrafficNetworkSnapshot::HasUnsaved() const
 {
 	return Lanes.ContainsByPredicate([](const FTrafficLaneInfo& L)
@@ -622,6 +628,11 @@ bool FTrafficNetworkSnapshot::Save(FString& OutError)
 {
 	OutError.Reset();
 	UWorld* World = SourceWorld.Get();
+	if (IsStale())
+	{
+		OutError = TEXT("La red se leyó durante una partida que ya terminó: no se puede guardar. Pulsa \"Volver a leer la red\" y repite los cambios.");
+		return false;
+	}
 	if (!World || !HasUnsaved())
 	{
 		OutError = TEXT("No hay cambios que guardar.");
