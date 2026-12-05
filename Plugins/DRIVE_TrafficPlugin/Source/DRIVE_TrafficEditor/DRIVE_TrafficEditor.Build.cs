@@ -8,7 +8,7 @@ public class DRIVE_TrafficEditor : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"Core", "CoreUObject", "Engine", "InputCore", "Slate", "SlateCore", "UnrealEd", "EditorFramework", "LevelEditor",
-			"Json", "DRIVE_TrafficRuntime"
+			"Json", "DRIVE_TrafficRuntime", "BlueprintGraph", "AssetRegistry"
 		});
 	}
 }

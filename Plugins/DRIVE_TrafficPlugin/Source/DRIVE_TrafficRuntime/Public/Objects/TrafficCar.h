@@ -1817,6 +1817,13 @@ private:
 	TArray<TWeakObjectPtr<UPrimitiveComponent>> KinematicOverlapComps;
 	void SetFarOverlapEvents(bool bFar);
 
+	/** Luz de emergencia (componentes "EmerencySphere" y "EmergencyLight" del Blueprint): se aplica solo cuando cambia el
+	 *  estado, en lugar del Event Tick de cada Blueprint de coche. 255 = aun sin aplicar. */
+	uint8 AppliedEmergencyVisualState = 255;
+	TWeakObjectPtr<USceneComponent> EmergencySphereComp;
+	TWeakObjectPtr<USceneComponent> EmergencyLightComp;
+	void UpdateEmergencyVisuals();
+
 	// Estado del controlador de pedales
 	float PedalIntegralCmps2 = 0.f;
 	float LastPedalCmd = 0.f;          // >0 acelerador, <0 freno

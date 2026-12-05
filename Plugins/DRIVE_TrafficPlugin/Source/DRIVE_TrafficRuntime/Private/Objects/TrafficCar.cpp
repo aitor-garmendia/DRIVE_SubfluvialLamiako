@@ -149,6 +149,29 @@ FVector ATrafficCar::GetVelocity() const
 	return ControlMode == ETrafficCarControl::PlayerProxy ? ProxyVelocity : Super::GetVelocity();
 }
 
+void ATrafficCar::UpdateEmergencyVisuals()
+{
+	// Lo que hacia el Event Tick de cada Blueprint de coche (BP_TrafficCar_*), pero solo al cambiar el estado: con ~300
+	// coches, comprobarlo en cada fotograma costaba 1,1-1,9 ms (Insights, 2026-12-05).
+	if ((uint8)EmergencyState == AppliedEmergencyVisualState)
+	{
+		return;
+	}
+	AppliedEmergencyVisualState = (uint8)EmergencyState;
+	if (!EmergencySphereComp.IsValid() || !EmergencyLightComp.IsValid())
+	{
+		TInlineComponentArray<USceneComponent*> Comps(this);
+		for (USceneComponent* C : Comps)
+		{
+			if (C && C->GetFName() == TEXT("EmerencySphere")) { EmergencySphereComp = C; }
+			else if (C && C->GetFName() == TEXT("EmergencyLight")) { EmergencyLightComp = C; }
+		}
+	}
+	const bool bOn = EmergencyState == ETrafficEmergencyState::BrokenDown || EmergencyState == ETrafficEmergencyState::WaitingPolice;
+	if (USceneComponent* C = EmergencySphereComp.Get()) { C->SetVisibility(bOn, false); }
+	if (USceneComponent* C = EmergencyLightComp.Get()) { C->SetVisibility(bOn, false); }
+}
+
 void ATrafficCar::Tick(float DeltaTime)
 {
 	CSV_SCOPED_TIMING_STAT(TrafficAI, Tick);
@@ -166,6 +189,7 @@ void ATrafficCar::Tick(float DeltaTime)
 		return;
 	}
 
+	UpdateEmergencyVisuals();
 	TickMergeDiagnostics();
 
 	// LOD: en modo cinematico se integra aqui el movimiento con los pedales/volante que la IA
