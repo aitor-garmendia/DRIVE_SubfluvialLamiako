@@ -12,6 +12,36 @@
 
 CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
 
+namespace
+{
+	/** Dos carriles del mismo acceso (paralelos, hasta dos carriles de distancia). */
+	bool IsSameArm(const ASplineRoad* A, const ASplineRoad* B)
+	{
+		if (!A || !B || A == B)
+		{
+			return A == B;
+		}
+		for (const ASplineRoad* X : { (const ASplineRoad*)A->LeftParallel, (const ASplineRoad*)A->RightParallel })
+		{
+			if (X == B || (X && (X->LeftParallel == B || X->RightParallel == B)))
+			{
+				return true;
+			}
+		}
+		return B->LeftParallel == A || B->RightParallel == A;
+	}
+
+	/** Nombre legible para el diagnostico (etiqueta en el editor). */
+	FString Nm(const AActor* A)
+	{
+#if WITH_EDITOR
+		return A ? A->GetActorLabel() : TEXT("-");
+#else
+		return GetNameSafe(A);
+#endif
+	}
+}
+
 ATrafficRoundaboutController::ATrafficRoundaboutController()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -483,6 +513,9 @@ void ATrafficRoundaboutController::Evaluate()
 				: nullptr;
 			if (!Ahead || !HasEnterPermission(Ahead))
 			{
+				const ATrafficCar* Head = GetHeadVehicleForApproach(Req.ApproachLane.Get());
+				Req.DenyWhy = FString::Printf(TEXT("no es el primero de su acceso (primero=%s, delante=%s sin permiso)"),
+					*GetNameSafe(Head), *GetNameSafe(Ahead));
 				Ungrant(Req);
 				continue;
 			}
@@ -491,6 +524,7 @@ void ATrafficRoundaboutController::Evaluate()
 		const float EntryS = GetEntrySForApproach(Req.ApproachLane.Get());
 		if (EntryS < 0.f)
 		{
+			Req.DenyWhy = TEXT("su acceso no tiene entrada en este anillo");
 			Ungrant(Req);
 			continue;
 		}
@@ -517,12 +551,18 @@ void ATrafficRoundaboutController::Evaluate()
 
 		if (!IsRequestCloseEnoughToEntry(Req))
 		{
+			Req.DenyWhy = FString::Printf(TEXT("lejos de la linea (%.0f m al final)"), GetDistanceToEnd(ReqCar, Req.ApproachLane.Get()) / 100.f);
 			Ungrant(Req);
 			continue;
 		}
 
 		// Histeresis: con el permiso ya dado solo se retira si el hueco cae claramente (60 %).
+		LastWhy.Reset();
 		const bool bAccept = AcceptsGap(Req, EntryS, Req.bGranted ? 0.6f : 1.f);
+		if (!bAccept)
+		{
+			Req.DenyWhy = LastWhy.IsEmpty() ? TEXT("hueco (sin detalle)") : LastWhy;
+		}
 		if (bAccept && !Req.bGranted)
 		{
 			Req.bGranted = true;
@@ -532,6 +572,17 @@ void ATrafficRoundaboutController::Evaluate()
 		else if (!bAccept && Req.bGranted)
 		{
 			Ungrant(Req);
+		}
+	}
+
+	// Diagnostico: quien lleva mas de 30 s esperando y por que (cada 10 s). Buscar GLORIETA_ESPERA en el registro.
+	for (FRoundaboutRequest& Req : Requests)
+	{
+		if (!Req.bGranted && Req.Car.IsValid() && Now - Req.RequestTime > 30.f && Now - Req.DenyLogTime > 10.f)
+		{
+			Req.DenyLogTime = Now;
+			UE_LOG(LogTemp, Display, TEXT("GLORIETA_ESPERA %s coche=%s acceso=%s espera=%.0f s motivo: %s"), *Nm(this),
+				*GetNameSafe(Req.Car.Get()), *Nm(Req.ApproachLane.Get()), Now - Req.RequestTime, *Req.DenyWhy);
 		}
 	}
 }
@@ -575,6 +626,7 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 	};
 	if (!GapOnRing(Candidate, Approach, EntryS, EtaAt(0.0), RequiredSec))
 	{
+		LastWhy = FString::Printf(TEXT("hueco en su anillo %s (pide %.1f s): %s"), *Nm(RingLane), RequiredSec, *LastWhy);
 		return false;
 	}
 	// Otro con permiso anterior que va a pasar por donde yo voy a pasar (otro acceso u otro carril del mismo acceso).
@@ -583,6 +635,7 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 		GetPathPoints(Approach, Mine);
 		if (HasGrantedConflict(Candidate, Approach, Mine, 1200.f, Req.bGranted ? Req.GrantedTime : BIG_NUMBER))
 		{
+			LastWhy = TEXT("su recorrido cruza el de otro con permiso: ") + LastWhy;
 			return false;
 		}
 	}
@@ -596,6 +649,7 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 			const float S = OS->GetDistanceAlongSplineAtSplineInputKey(OS->FindInputKeyClosestToWorldLocation(FVector(X.X, X.Y, X.Z)));
 			if (!Outer->InnerCarsClear(S, EtaAt(X.W), RequiredSec))
 			{
+				LastWhy = TEXT("coche de un anillo interior que va a pasarse al exterior para salir: ") + Outer->LastWhy;
 				return false;
 			}
 		}
@@ -614,6 +668,8 @@ bool ATrafficRoundaboutController::AcceptsGap(const FRoundaboutRequest& Req, flo
 			// Con el hueco completo: con el 75 % los que iban al anillo interior se cruzaban con los del exterior.
 			if (!Y->AcceptsGapAt(Candidate, FVector(X.X, X.Y, X.Z), EtaAt(X.W), RequiredSec))
 			{
+				LastWhy = FString::Printf(TEXT("hueco en el anillo que cruza %s (pide %.1f s, llega en %.1f s): %s"), *Nm(Y->RingLane),
+					RequiredSec, EtaAt(X.W), *Y->LastWhy);
 				return false;
 			}
 		}
@@ -672,6 +728,20 @@ bool ATrafficRoundaboutController::HasGrantedConflict(const ATrafficCar* Candida
 			{
 				continue;
 			}
+			// Los carriles de un mismo acceso entran en paralelo (el izquierdo a los anillos interiores, el derecho al
+			// exterior): no se cruzan. Antes contaban como cruce (recorridos a menos de 12 m) y el carril izquierdo casi
+			// nunca entraba: el derecho conseguia permiso mucho mas a menudo (Eje101, 2026-12-05: Eje114I_M9 y
+			// Eje104I_M5b con 25-30 coches parados y el anillo casi vacio).
+			if (IsSameArm(A, Approach))
+			{
+				continue;
+			}
+			// Con permiso pero parado en su acceso desde hace rato (detras de otro, por ejemplo): no va a pasar ya;
+			// no bloquea a los demas (se veian esperas por permisos de hace 5-7 s).
+			if (O->SplineActor == A && Now - R.GrantedTime > 4.f && O->GetForwardSpeedMs() < 1.f)
+			{
+				continue;
+			}
 			C->GetPathPoints(A, Other);
 			for (const FVector& P : Points)
 			{
@@ -679,6 +749,7 @@ bool ATrafficRoundaboutController::HasGrantedConflict(const ATrafficCar* Candida
 				{
 					if (FVector::DistSquared2D(P, Q) < FMath::Square(RadiusCm))
 					{
+						LastWhy = FString::Printf(TEXT("%s desde %s (permiso hace %.1f s)"), *GetNameSafe(O), *Nm(A), Now - R.GrantedTime);
 						return true;
 					}
 				}
@@ -722,6 +793,7 @@ bool ATrafficRoundaboutController::InnerCarsClear(float EntryS, float CandidateE
 			const float ArrivalSec = ToEntry / FMath::Max(400.f, V);
 			if (ToEntry < 600.f || ArrivalSec - CandidateEtaSec < 0.8f * RequiredSec)
 			{
+				LastWhy = FString::Printf(TEXT("%s en %s a %.0f m, llega en %.1f s"), *GetNameSafe(C), *Nm(In->RingLane), ToEntry / 100.f, ArrivalSec);
 				return false;
 			}
 		}
@@ -768,6 +840,7 @@ bool ATrafficRoundaboutController::GapOnRing(const ATrafficCar* Candidate, const
 			// Sitio para quedar entero dentro con el hueco de atasco (s0 ~3,5 m) por detras del que va delante.
 			if (Room < Candidate->VehicleLengthCm + 500.f && DownSpeedCmps < 200.f)
 			{
+				LastWhy = FString::Printf(TEXT("no cabe: %s parado o lento a %.0f m pasado el punto (%.0f km/h)"), *GetNameSafe(Down), Room / 100.f, DownSpeedCmps * 0.036f);
 				return false;
 			}
 		}
@@ -797,6 +870,7 @@ bool ATrafficRoundaboutController::GapOnRing(const ATrafficCar* Candidate, const
 		const float RingCarLenCm = FMath::Max(100.f, ForwardDeltaOnRing(NormalizeRingS(RearS), NormalizeRingS(FrontS)));
 		if (!bMyPlatoonLeader && DistToConflict > Len - RingCarLenCm - 100.f)
 		{
+			LastWhy = FString::Printf(TEXT("%s encima del punto de entrada"), *GetNameSafe(RingCar));
 			return false;
 		}
 
@@ -817,6 +891,7 @@ bool ATrafficRoundaboutController::GapOnRing(const ATrafficCar* Candidate, const
 			// se entraba justo delante de el (anillo cada vez mas lleno y lento hasta bloquearse).
 			if (DistToConflict < 700.f)
 			{
+				LastWhy = FString::Printf(TEXT("%s a %.0f m del punto"), *GetNameSafe(RingCar), DistToConflict / 100.f);
 				return false;
 			}
 			// Llegada del coche del anillo suponiendo que puede acelerar en cualquier momento (~2,5 m/s2 hasta la
@@ -830,7 +905,13 @@ bool ATrafficRoundaboutController::GapOnRing(const ATrafficCar* Candidate, const
 			const float ArrivalSec = DistToConflict <= DAcc
 				? (FMath::Sqrt(V * V + 2.f * A * DistToConflict) - V) / A
 				: TAcc + (DistToConflict - DAcc) / FMath::Max(1.f, VMax);
-			return ArrivalSec - CandidateEtaSec >= RequiredSec;
+			if (ArrivalSec - CandidateEtaSec < RequiredSec)
+			{
+				LastWhy = FString::Printf(TEXT("%s a %.0f m llega en %.1f s (%.0f km/h), le quedan %.1f s"), *GetNameSafe(RingCar),
+					DistToConflict / 100.f, ArrivalSec, V * 0.036f, ArrivalSec - CandidateEtaSec);
+				return false;
+			}
+			return true;
 		}
 
 		// Siguiente coche aguas arriba.

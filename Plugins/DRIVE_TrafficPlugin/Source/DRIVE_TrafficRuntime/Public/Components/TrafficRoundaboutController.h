@@ -63,6 +63,10 @@ struct FRoundaboutRequest
 
 	UPROPERTY()
 	float GrantedEntryS = -1.f;
+
+	/** Por que no tiene permiso (diagnostico: GLORIETA_ESPERA en el registro) y cuando se escribio por ultima vez. */
+	FString DenyWhy;
+	float DenyLogTime = -BIG_NUMBER;
 };
 
 USTRUCT()
@@ -331,6 +335,9 @@ private:
 	 *  conflicto (los que van a salir antes no cuentan) debe tardar al menos el hueco critico (o el de seguimiento)
 	 *  mas lo que tarda el candidato en llegar a la linea; y debe haber sitio para quedar entero dentro del anillo. */
 	bool AcceptsGap(const FRoundaboutRequest& Req, float EntryS, float GapScale) const;
+
+	/** Motivo del ultimo "no" de una comprobacion de hueco (GapOnRing, InnerCarsClear, HasGrantedConflict). Diagnostico. */
+	mutable FString LastWhy;
 
 	/** Hora de la ultima entrada al anillo desde cada acceso (para el tiempo de seguimiento). */
 	TMap<TWeakObjectPtr<const ASplineRoad>, float> LastEntryTimeByApproach;
