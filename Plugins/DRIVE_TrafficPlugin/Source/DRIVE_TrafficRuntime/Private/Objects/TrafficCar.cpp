@@ -1117,6 +1117,7 @@ void ATrafficCar::Tick(float DeltaTime)
 	}
 	else if (SplineActor && SplineActor->bIsRoundaboutRing)
 	{
+		RbxNoteRing();
 		// Carril interior de una glorieta de varios carriles: pasarse al exterior antes de la salida.
 		if (ActiveRoundaboutController && ActiveRoundaboutController->OuterRing && DesiredRoundaboutExitRoad)
 		{
@@ -1136,6 +1137,8 @@ void ATrafficCar::Tick(float DeltaTime)
 				{
 					DistToExit += Len;
 				}
+
+				RbxTrackPass(SplineActor, DistToExit, Len, false);
 
 				if (DistToExit <= RoundaboutExitLookAheadCm)
 				{
@@ -1163,12 +1166,25 @@ void ATrafficCar::Tick(float DeltaTime)
 							ActiveRoundaboutController->TryAcquireExitReservation(this, DesiredRoundaboutExitRoad);
 					}
 
+					// Registro (GLORIETA_SALIDA_PERDIDA): que condicion fallo en la ventana de salida.
+					++RbxPass.WinFrames;
+					RbxPass.MinWorldDist = FMath::Min(RbxPass.MinWorldDist, WorldDistToExitPoint);
+					if (!bPhysicallyCloseToExit) { ++RbxPass.FarFrames; }
+					if (bExitBlocked) { ++RbxPass.BlockedFrames; RbxPass.MinBlockGap = FMath::Min(RbxPass.MinBlockGap, ExitGap); }
+					else if (!bHasExitReservation) { ++RbxPass.NoResFrames; }
+
 					if (bPhysicallyCloseToExit && !bExitBlocked && bHasExitReservation)
 					{
 						const bool bCommitted = CommitRoadTransitionExplicitS(DesiredRoundaboutExitRoad, 50.f);
+						if (!bCommitted)
+						{
+							++RbxPass.CommitFails;
+						}
 
 						if (bCommitted)
 						{
+							RbxLastRing = nullptr;
+							RbxResetPass();
 							if (ActiveRoundaboutController)
 							{
 								ActiveRoundaboutController->NotifyVehicleExitedRing(this);

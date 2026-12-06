@@ -1977,6 +1977,40 @@ private:
 	float RingTransferLastTrySec = -BIG_NUMBER;
 	/** Paso del carril interior al exterior antes de la salida deseada (true si se ha pasado). */
 	bool TryRoundaboutRingTransfer();
+
+	/** Registro de glorietas: por que un coche se pasa su salida (o su traspaso al exterior) y da otra vuelta. */
+	struct FRoundaboutPassLog
+	{
+		const ASplineRoad* Ring = nullptr;
+		const ASplineRoad* Exit = nullptr;
+		float PrevDist = -1.f;
+		float MaxStep = 0.f;
+		// Salida (anillo exterior)
+		int32 WinFrames = 0;
+		int32 FarFrames = 0;
+		float MinWorldDist = BIG_NUMBER;
+		int32 BlockedFrames = 0;
+		float MinBlockGap = BIG_NUMBER;
+		int32 NoResFrames = 0;
+		int32 CommitFails = 0;
+		// Traspaso (anillos interiores)
+		int32 TrTries = 0;
+		int32 TrOuterGap = 0;
+		int32 TrMidGap = 0;
+		int32 TrCommitFails = 0;
+		int32 TrLaneChange = 0;
+		float TrWinMin = 0.f;
+		float TrWinMax = 0.f;
+	};
+	FRoundaboutPassLog RbxPass;
+	const ASplineRoad* RbxLastRing = nullptr;
+	bool bRbxTransferred = false;
+	float RbxNoExitLogSec = -BIG_NUMBER;
+	/** Cada fotograma en un anillo: detecta cambios de anillo que no son traspaso y coches sin salida elegida. */
+	void RbxNoteRing();
+	/** Lleva la distancia a la salida; si el coche se la pasa, escribe el motivo y reinicia los contadores. */
+	void RbxTrackPass(const ASplineRoad* Ring, float DistToExit, float Len, bool bTransfer);
+	void RbxResetPass() { RbxPass = FRoundaboutPassLog(); }
 	mutable bool bHighwayLogNextEval = false;
 	mutable const ASplineRoad* HighwayFeederCacheLane = nullptr;
 	mutable const ASplineRoad* HighwayFeederCache = nullptr;

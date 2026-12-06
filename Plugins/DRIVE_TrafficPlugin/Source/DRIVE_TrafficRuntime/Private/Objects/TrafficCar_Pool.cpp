@@ -197,6 +197,10 @@ void ATrafficCar::DeactivateToPool()
 	// Vuelve a actualizarse cada fotograma (el registro lo baja otra vez si sale lejos y sin verse).
 	SetActorTickInterval(0.f);
 
+	// Registro de glorietas: al reaparecer en otro sitio no es un cambio de anillo.
+	RbxLastRing = nullptr;
+	RbxResetPass();
+
 	bReturnToPoolRequested = false;
 	PendingNextRoad = nullptr;
 	PendingTargetLane = nullptr;
