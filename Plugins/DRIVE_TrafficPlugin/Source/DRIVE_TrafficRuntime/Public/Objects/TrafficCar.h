@@ -463,6 +463,9 @@ public:
 	/** Decision longitudinal del ultimo Tick (depuracion / benchmark). */
 	const FTrafficCarDiagnostics& GetDiagnostics() const { return Diag; }
 
+	/** Registro de glorietas: vuelca por que este coche lleva StoppedSec parado en un anillo (lo llama el controlador). */
+	void RbxLogStuck(float StoppedSec) const;
+
 	FTrafficCarDiagnostics Diag;
 
 	UFUNCTION(BlueprintPure, Category="Traffic|Speed")
@@ -2011,6 +2014,13 @@ private:
 	/** Lleva la distancia a la salida; si el coche se la pasa, escribe el motivo y reinicia los contadores. */
 	void RbxTrackPass(const ASplineRoad* Ring, float DistToExit, float Len, bool bTransfer);
 	void RbxResetPass() { RbxPass = FRoundaboutPassLog(); }
+	/** Por donde entro al anillo actual (acceso o anillo interior), cuando, y a que distancia del anillo estaba. */
+	const ASplineRoad* RbxEnteredFrom = nullptr;
+	float RbxEnterSec = -1.f;
+	float RbxEnterOffCm = 0.f;
+	void RbxNoteEnter(const ASplineRoad* From);
+	/** Ultimo coche por el que ha parado la regla "nunca dentro de otro" del modo cinematico. */
+	TWeakObjectPtr<const ATrafficCar> KinematicNoseBlocker;
 	mutable bool bHighwayLogNextEval = false;
 	mutable const ASplineRoad* HighwayFeederCacheLane = nullptr;
 	mutable const ASplineRoad* HighwayFeederCache = nullptr;

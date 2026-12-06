@@ -14,6 +14,16 @@
 #include "Subsystems/TrafficVehicleRegistrySubsystem.h"
 #include "Subsystems/TrafficSettings.h"
 #include "TrafficCarPrivate.h"
+#include "HAL/IConsoleManager.h"
+
+// Ventana del traspaso interior -> exterior. Con 9 s y 0,6 vueltas la glorieta Eje101 se bloqueaba, pero era por el punto
+// de mira recortado en la union del anillo (corregido 2026-12-06): ahora 6 s y 9 s van estables (colas 36 y 24 a los 13 min).
+static TAutoConsoleVariable<float> CVarRbxTransferWinMaxSec(
+	TEXT("traffic.Glorieta.TraspasoVentanaMaxSeg"), 6.f,
+	TEXT("Segundos (a la velocidad actual) antes de la salida a partir de los que un coche del anillo interior intenta pasarse al exterior."));
+static TAutoConsoleVariable<float> CVarRbxTransferWinMaxLap(
+	TEXT("traffic.Glorieta.TraspasoVentanaMaxVuelta"), 0.5f,
+	TEXT("Fraccion de vuelta maxima de esa ventana."));
 
 using namespace TrafficCarPrivate;
 
@@ -777,9 +787,10 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	// 9 m despues de la entrada Nuevo_004) se salian de la glorieta contra el bordillo.
 	const float Lead = FMath::Max(800.f, 1.0f * V);
 	const float WinMin = FMath::Max(Lead + 800.f, 2.5f * V);
-	// No ampliar la ventana (probado 2026-12-06 hasta ~9 s): el exterior se cargaba delante de las entradas de Eje104 y
-	// la glorieta Eje101 se bloqueaba entera a los 3-7 min.
-	const float WinMax = FMath::Min(0.5f * OLen, FMath::Max(4000.f, 6.f * V));
+	// Ventana configurable (traffic.Glorieta.TraspasoVentanaMax*). Ampliada a ~9 s, la glorieta Eje101 se bloqueaba a los
+	// 3-7 min; la causa era el punto de mira recortado en la union del anillo (ver CalculateSteeringInput), no la ventana.
+	const float WinMax = FMath::Min(FMath::Clamp(CVarRbxTransferWinMaxLap.GetValueOnGameThread(), 0.1f, 0.9f) * OLen,
+		FMath::Max(4000.f, FMath::Max(3.f, CVarRbxTransferWinMaxSec.GetValueOnGameThread()) * V));
 	RbxPass.TrWinMin = WinMin;
 	RbxPass.TrWinMax = WinMax;
 	RbxTrackPass(Outer->RingLane, DistToExit, OLen, true);
@@ -829,11 +840,13 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		}
 	}
 	ATrafficRoundaboutController* Inner = ActiveRoundaboutController;
+	const ASplineRoad* FromRing = SplineActor;
 	if (!CommitRoadTransitionExplicitS(Outer->RingLane, TargetS))
 	{
 		++RbxPass.TrCommitFails;
 		return false;
 	}
+	RbxNoteEnter(FromRing);
 	++Outer->GetOuterController()->StatTransfers;
 	Inner->NotifyVehicleExitedRing(this);
 	ActiveRoundaboutController = Outer;
@@ -935,6 +948,74 @@ void ATrafficCar::RbxTrackPass(const ASplineRoad* Ring, float DistToExit, float 
 		}
 	}
 	P.PrevDist = DistToExit;
+}
+
+void ATrafficCar::RbxNoteEnter(const ASplineRoad* From)
+{
+	RbxEnteredFrom = From;
+	RbxEnterSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	RbxEnterOffCm = SplineActor && SplineActor->Spline
+		? FVector::Dist2D(GetActorLocation(), SplineActor->Spline->FindLocationClosestToWorldLocation(GetActorLocation(), ESplineCoordinateSpace::World))
+		: -1.f;
+}
+
+void ATrafficCar::RbxLogStuck(float StoppedSec) const
+{
+	if (!SplineActor || !SplineActor->Spline || !GetWorld())
+	{
+		return;
+	}
+	const FVector Loc = GetActorLocation();
+	const USplineComponent* RS = SplineActor->Spline;
+	const float RingOff = FVector::Dist2D(Loc, RS->FindLocationClosestToWorldLocation(Loc, ESplineCoordinateSpace::World));
+	const float MyS = GetCachedDistanceAlongSpline(RS);
+
+	// Acceso de esta glorieta mas cercano (para ver si en realidad sigue en un acceso).
+	const ASplineRoad* NearA = nullptr;
+	float NearD = BIG_NUMBER;
+	if (const ATrafficRoundaboutController* OuterC = ActiveRoundaboutController ? ActiveRoundaboutController->GetOuterController() : nullptr)
+	{
+		TArray<const ATrafficRoundaboutController*, TInlineAllocator<4>> Ctrls;
+		Ctrls.Add(OuterC);
+		for (const ATrafficRoundaboutController* In : OuterC->InnerRings) { if (In) { Ctrls.Add(In); } }
+		for (const ATrafficRoundaboutController* C : Ctrls)
+		{
+			for (const FRoundaboutEntry& E : C->Entries)
+			{
+				if (!E.ApproachLane || !E.ApproachLane->Spline) { continue; }
+				const float D = FVector::Dist2D(Loc, E.ApproachLane->Spline->FindLocationClosestToWorldLocation(Loc, ESplineCoordinateSpace::World));
+				if (D < NearD) { NearD = D; NearA = E.ApproachLane; }
+			}
+		}
+	}
+
+	float DistToExit = -1.f, ExitS = -1.f;
+	if (!GetRoundaboutDistanceToDesiredExit(DistToExit, ExitS)) { DistToExit = -1.f; }
+
+	const ATrafficCar* SB = SensorBlocker.Get();
+	const ATrafficCar* NB = KinematicNoseBlocker.Get();
+	auto Who = [](const ATrafficCar* C) -> FString
+	{
+		if (!C) { return TEXT("-"); }
+		return FString::Printf(TEXT("%s[%s %.0fkmh estado=%d]"), *C->GetName(), *RbxNm(C->SplineActor), C->GetForwardSpeedCmps() * 0.036f,
+			static_cast<int32>(C->RoundaboutDriveState));
+	};
+	const float Now = GetWorld()->GetTimeSeconds();
+	const FTrafficCarDiagnostics& D = Diag;
+	UE_LOG(LogTemp, Display,
+		TEXT("GLORIETA_ATASCO coche=%s parado=%.0f s anillo=%s s=%.0f fuera_del_anillo=%.0f cm estado=%d salida=%s a %.0f cm | ")
+		TEXT("entro_por=%s hace %.0f s a %.0f cm del anillo | acceso_cerca=%s a %.0f cm | ")
+		TEXT("cinematico=%d morro=%s | sensor=%s a %.0f cm (me bloquea a mi: %d) | lider=%s a %.0f cm | ")
+		TEXT("kmh obj=%.1f libre=%.1f curva=%.1f glorieta=%.1f obstaculo=%.1f seguir=%.1f fin=%.1f rama=%d freno=%.2f salida_temprana=%d"),
+		*GetName(), StoppedSec, *RbxNm(SplineActor), MyS, RingOff, static_cast<int32>(RoundaboutDriveState),
+		*RbxNm(DesiredRoundaboutExitRoad), DistToExit,
+		*RbxNm(RbxEnteredFrom), RbxEnterSec >= 0.f ? Now - RbxEnterSec : -1.f, RbxEnterOffCm,
+		*RbxNm(NearA), NearD >= BIG_NUMBER ? -1.f : NearD,
+		bKinematicLOD ? 1 : 0, *Who(NB),
+		*Who(SB), SB ? SensorGapCm : -1.f, SB && SB->SensorBlocker.Get() == this ? 1 : 0,
+		*Who(VehicleLeader), D.bHasLeader ? D.LeaderGapCm : -1.f,
+		D.TargetKmh, D.FreeKmh, D.CurvatureKmh, D.RoundaboutKmh, D.ObstacleKmh, D.FollowKmh, D.EndOfLaneKmh,
+		static_cast<int32>(D.PedalPath), D.BrakeOut, D.bTickEarlyExit ? 1 : 0);
 }
 
 bool ATrafficCar::GetRoundaboutDistanceToDesiredExit(

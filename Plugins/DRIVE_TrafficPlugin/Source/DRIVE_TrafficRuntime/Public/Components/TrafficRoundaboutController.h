@@ -157,6 +157,11 @@ public:
 	int32 StatPlanLaneOk = 0;
 	int32 StatPlanExitKept = 0;
 	float StatsNextLogSec = 0.f;
+	/** Registro de atascos (solo en el exterior): coches parados en cualquier anillo de la glorieta, desde cuando
+	 *  (X) y proximo aviso (Y). GLORIETA_ATASCO a los 20 s parado y despues cada 30 s. */
+	TMap<TWeakObjectPtr<const ATrafficCar>, FVector2f> RbxStopped;
+	float RbxStuckNextCheckSec = 0.f;
+	void RbxCheckStuck();
 	/** La linea de ceda de cada entrada, fuera de todos los anillos que cruza: en las dibujadas a mano hasta un anillo interior
 	 *  quedaba a 3 m del final y los coches esperaban dentro de la glorieta. */
 	void FixStopLines();

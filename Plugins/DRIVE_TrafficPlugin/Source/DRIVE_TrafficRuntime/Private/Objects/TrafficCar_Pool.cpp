@@ -200,6 +200,9 @@ void ATrafficCar::DeactivateToPool()
 	// Registro de glorietas: al reaparecer en otro sitio no es un cambio de anillo.
 	RbxLastRing = nullptr;
 	RbxResetPass();
+	RbxEnteredFrom = nullptr;
+	RbxEnterSec = -1.f;
+	KinematicNoseBlocker = nullptr;
 
 	bReturnToPoolRequested = false;
 	PendingNextRoad = nullptr;

@@ -1095,10 +1095,12 @@ void ATrafficCar::Tick(float DeltaTime)
 			if (ActiveRoundaboutController->RingLane)
 			{
 				const float EntryS = ActiveRoundaboutController->GetEntrySForApproach(SplineActor);
+				const ASplineRoad* FromApproach = SplineActor;
 				const bool bCommitted = CommitRoadTransitionExplicitS(ActiveRoundaboutController->RingLane, EntryS);
 
 				if (bCommitted)
 				{
+					RbxNoteEnter(FromApproach);
 					ActiveRoundaboutController->NotifyVehicleEntered(this);
 
 					RoundaboutEntryStartSOnRing = EntryS;
@@ -2193,8 +2195,12 @@ float ATrafficCar::CalculateSteeringInput(const ASplineRoad* SplineRoad)
 
 		P_center = Spline->GetLocationAtDistanceAlongSpline(s, ESplineCoordinateSpace::World) + RightS * LaneCenterOffsetCm;
 
+		// En un anillo (spline cerrado) el punto de mira da la vuelta: recortado al final, justo antes del punto de union
+		// el coche miraba a 1-2 m y giraba en seco. Tras pasarse del interior al exterior alli, cruzaba el anillo y se
+		// quedaba 3 m por fuera, encima de los accesos de Eje104 (Eje101, s=0 de anillo0; bloqueo total, 2026-12-06).
+		const float LookS = Spline->IsClosedLoop() && len > 1.f ? FMath::Fmod(s + Ld, len) : FMath::Clamp(s + Ld, 0.f, len);
 		const FVector P_look_curr = Spline->GetLocationAtDistanceAlongSpline(
-			FMath::Clamp(s + Ld, 0.f, len),
+			LookS,
 			ESplineCoordinateSpace::World) + RightS * LaneCenterOffsetCm;
 
 		bool bUsedSpecialLookPoint = false;

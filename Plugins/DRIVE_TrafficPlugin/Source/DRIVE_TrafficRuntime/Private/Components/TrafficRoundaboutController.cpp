@@ -143,6 +143,11 @@ void ATrafficRoundaboutController::Tick(float DeltaTime)
 	CSV_SCOPED_TIMING_STAT(TrafficAI, RoundaboutControllers);
 	Super::Tick(DeltaTime);
 	Evaluate();
+	if (!OuterRing && GetWorld() && GetWorld()->GetTimeSeconds() >= RbxStuckNextCheckSec)
+	{
+		RbxStuckNextCheckSec = GetWorld()->GetTimeSeconds() + 5.f;
+		RbxCheckStuck();
+	}
 	if (!OuterRing && StatsLogIntervalSec > 0.f && GetWorld() && GetWorld()->GetTimeSeconds() >= StatsNextLogSec)
 	{
 		StatsNextLogSec = GetWorld()->GetTimeSeconds() + StatsLogIntervalSec;
@@ -207,6 +212,36 @@ void ATrafficRoundaboutController::Tick(float DeltaTime)
 			DrawDebugString(GetWorld(), P + FVector(0,0,150),
 				FString::Printf(TEXT("EXIT %s %.0f"), *GetNameSafe(Exit.ExitLane), Exit.ExitSOnRing),
 				nullptr, FColor::Red, 0.f, true);
+		}
+	}
+}
+
+void ATrafficRoundaboutController::RbxCheckStuck()
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	TSet<TWeakObjectPtr<const ATrafficCar>> Seen;
+	for (TActorIterator<ATrafficCar> It(GetWorld()); It; ++It)
+	{
+		const ATrafficCar* C = *It;
+		const ASplineRoad* L = C && C->IsPoolActive() ? C->SplineActor : nullptr;
+		if (!L || !L->bIsRoundaboutRing || !L->RoundaboutController || L->RoundaboutController->GetOuterController() != this ||
+			C->GetForwardSpeedCmps() > 50.f)
+		{
+			continue;
+		}
+		Seen.Add(C);
+		FVector2f& S = RbxStopped.FindOrAdd(C, FVector2f(Now, Now + 20.f));
+		if (Now >= S.Y)
+		{
+			S.Y = Now + 30.f;
+			C->RbxLogStuck(Now - S.X);
+		}
+	}
+	for (auto It = RbxStopped.CreateIterator(); It; ++It)
+	{
+		if (!Seen.Contains(It.Key()))
+		{
+			It.RemoveCurrent();
 		}
 	}
 }

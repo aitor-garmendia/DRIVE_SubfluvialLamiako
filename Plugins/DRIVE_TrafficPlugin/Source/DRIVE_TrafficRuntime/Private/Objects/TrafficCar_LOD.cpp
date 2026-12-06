@@ -675,6 +675,10 @@ void ATrafficCar::TickKinematicMotion(float DeltaTime)
 	// Nunca dentro de otro coche: si el morro lo va a tocar, se para (antes, de lejos, lo atravesaba).
 	if (KinematicSpeedCmps > 1.f)
 	{
+		KinematicNoseBlocker = nullptr;
+	}
+	if (KinematicSpeedCmps > 1.f)
+	{
 		if (UTrafficVehicleRegistrySubsystem* Registry = GetRegistry())
 		{
 			const FVector Loc = GetActorLocation();
@@ -700,6 +704,7 @@ void ATrafficCar::TickKinematicMotion(float DeltaTime)
 				if (bHit && FVector::DotProduct(OLoc - Loc, Fwd) > FVector::DotProduct(Loc - OLoc, OFwd))
 				{
 					KinematicSpeedCmps = FMath::Min(KinematicSpeedCmps, FMath::Max(0.f, FVector::DotProduct(O->GetVelocity(), Fwd)));
+					KinematicNoseBlocker = O;
 				}
 			}
 		}
