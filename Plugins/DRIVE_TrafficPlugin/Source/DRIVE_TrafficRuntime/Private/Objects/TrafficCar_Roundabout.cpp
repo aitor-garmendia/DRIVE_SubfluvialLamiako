@@ -25,6 +25,10 @@ static TAutoConsoleVariable<float> CVarRbxTransferWinMaxLap(
 	TEXT("traffic.Glorieta.TraspasoVentanaMaxVuelta"), 0.5f,
 	TEXT("Fraccion de vuelta maxima de esa ventana."));
 
+static TAutoConsoleVariable<float> CVarRbxTransferMidSec(
+	TEXT("traffic.Glorieta.TraspasoMedioSeg"), 8.f,
+	TEXT("Desde el anillo mas interior: segundos antes de la ventana del exterior en los que ya se pasa al carril del medio (0: no)."));
+
 using namespace TrafficCarPrivate;
 
 namespace
@@ -764,6 +768,18 @@ bool ATrafficCar::ShouldStopForRoundabout() const
 	return ActiveRoundaboutController->ShouldVehicleStop(this);
 }
 
+namespace
+{
+	FString RbxNm(const AActor* A)
+	{
+#if WITH_EDITOR
+		return A ? A->GetActorLabel() : TEXT("-");
+#else
+		return GetNameSafe(A);
+#endif
+	}
+}
+
 bool ATrafficCar::TryRoundaboutRingTransfer()
 {
 	ATrafficRoundaboutController* Outer = ActiveRoundaboutController ? ActiveRoundaboutController->OuterRing : nullptr;
@@ -794,7 +810,22 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	RbxPass.TrWinMin = WinMin;
 	RbxPass.TrWinMax = WinMax;
 	RbxTrackPass(Outer->RingLane, DistToExit, OLen, true);
-	if (DistToExit < WinMin || DistToExit > WinMax)
+	// Desde el mas interior: el carril del medio, que hay que cruzar camino del exterior.
+	ATrafficRoundaboutController* Mid = nullptr;
+	for (ATrafficRoundaboutController* R : ActiveRoundaboutController->YieldToRings)
+	{
+		if (R && R != Outer && R != ActiveRoundaboutController && R->RingLane && R->RingLane->Spline)
+		{
+			Mid = R;
+			break;
+		}
+	}
+	const bool bInWindow = DistToExit >= WinMin && DistToExit <= WinMax;
+	// Paso previo al carril del medio, unos segundos antes de la ventana: cruzar los dos a la vez pedia dos huecos al mismo
+	// tiempo en ~3,5 s y casi nunca salian (Eje101_anillo2: ~165 traspasos perdidos en 13 min, 2026-12-07).
+	const float MidWinMax = Mid ? FMath::Min(0.9f * OLen, WinMax + FMath::Max(0.f, CVarRbxTransferMidSec.GetValueOnGameThread()) * V) : -1.f;
+	const bool bInMidWindow = Mid && DistToExit > WinMax && DistToExit <= MidWinMax;
+	if (!bInWindow && !bInMidWindow)
 	{
 		return false;
 	}
@@ -808,7 +839,7 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	}
 	if (LaneChangeState != ELaneChangeState::None)
 	{
-		++RbxPass.TrLaneChange;
+		RbxPass.TrLaneChange += bInWindow ? 1 : 0;
 		return false;
 	}
 	if (Now - RingTransferLastTrySec < 0.25f)
@@ -816,57 +847,95 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		return false;
 	}
 	RingTransferLastTrySec = Now;
-	++RbxPass.TrTries;
-	// Diagonal larga (a 8 m o 1 s por delante): cruzar 4 m de carril en 4 m de avance era girar en seco.
-	const float TargetS = FMath::Fmod(MyOS + Lead, OLen);
-	const FVector TargetP = OS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
-	// Cede al carril exterior como si entrase en el (hueco critico algo reducido: ya va en marcha y en paralelo).
+	RbxPass.TrTries += bInWindow ? 1 : 0;
+
+	// Cede al carril de destino como si entrase en el (hueco critico algo reducido: ya va en marcha y en paralelo).
 	// No bajarlo al de un cambio de carril (probado 2026-12-06 con 1,2 s): con el exterior cargado el coche tenia que
 	// frenar a mitad del cambio, se quedaba parado entre los dos carriles tapando ambos y la glorieta se bloqueaba.
-	const float RequiredSec = 0.8f * Outer->EntryCriticalGapSec * FMath::Clamp(GetDriverGapFactor(), 0.7f, 1.4f);
 	const float MyEtaSec = 0.f;
-	if (!Outer->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSec))
+	auto RequiredSecFor = [this](const ATrafficRoundaboutController* R)
 	{
-		++RbxPass.TrOuterGap;
-		return false;
-	}
-	// Desde el mas interior se cruza tambien el del medio.
-	for (const ATrafficRoundaboutController* Mid : ActiveRoundaboutController->YieldToRings)
+		return 0.8f * R->EntryCriticalGapSec * FMath::Clamp(GetDriverGapFactor(), 0.7f, 1.4f);
+	};
+	// Orden de paso (CanCommitTransitionToRoad: sitio delante y detras del punto). Si no cabe se espera sin darla: al
+	// rechazarla frenaba al coche en su anillo (freno 0,85 cada 0,25 s).
+	auto CommitTo = [&](ATrafficRoundaboutController* To, float TargetS) -> bool
 	{
-		if (Mid && Mid != Outer && Mid != ActiveRoundaboutController && !Mid->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSec))
+		ATrafficCar* FrontCar = nullptr;
+		float FrontGap = BIG_NUMBER;
+		bRbxRingTransferCommit = true;
+		const bool bFits = CanCommitTransitionToRoad(To->RingLane, TargetS, FrontCar, FrontGap);
+		const bool bOk = bFits && CommitRoadTransitionExplicitS(To->RingLane, TargetS);
+		bRbxRingTransferCommit = false;
+		if (!bOk)
 		{
-			++RbxPass.TrMidGap;
+			RbxPass.TrCommitFails += bInWindow ? 1 : 0;
+			if (!bFits)
+			{
+				UE_LOG(LogTemp, Display,
+					TEXT("GLORIETA_TRASPASO_ORDEN coche=%s anillo=%s a=%s salida=%s a %.0f cm vel=%.0f delante=%s hueco_delante=%.0f vel_delante=%.0f"),
+					*GetName(), *RbxNm(SplineActor), *RbxNm(To->RingLane), *RbxNm(DesiredRoundaboutExitRoad), DistToExit,
+					GetForwardSpeedCmps() * 0.036f, *GetNameSafe(FrontCar), FrontGap >= BIG_NUMBER ? -1.f : FrontGap,
+					FrontCar ? FrontCar->GetForwardSpeedCmps() * 0.036f : -1.f);
+			}
 			return false;
 		}
-	}
+		return true;
+	};
 	ATrafficRoundaboutController* Inner = ActiveRoundaboutController;
 	const ASplineRoad* FromRing = SplineActor;
-	if (!CommitRoadTransitionExplicitS(Outer->RingLane, TargetS))
+	auto Arrive = [&](ATrafficRoundaboutController* To, float TargetS)
 	{
-		++RbxPass.TrCommitFails;
-		return false;
-	}
-	RbxNoteEnter(FromRing);
-	++Outer->GetOuterController()->StatTransfers;
-	Inner->NotifyVehicleExitedRing(this);
-	ActiveRoundaboutController = Outer;
-	RoundaboutEntryStartSOnRing = TargetS;
-	RoundaboutEntryStartTime = Now;
-	bRbxTransferred = true;
-	RbxResetPass();
-	return true;
-}
+		RbxNoteEnter(FromRing);
+		Inner->NotifyVehicleExitedRing(this);
+		ActiveRoundaboutController = To;
+		RoundaboutEntryStartSOnRing = TargetS;
+		RoundaboutEntryStartTime = Now;
+		bRbxTransferred = true;
+		RbxResetPass();
+	};
 
-namespace
-{
-	FString RbxNm(const AActor* A)
+	// 1) Directo al exterior (desde el mas interior, cruzando tambien el del medio).
+	if (bInWindow)
 	{
-#if WITH_EDITOR
-		return A ? A->GetActorLabel() : TEXT("-");
-#else
-		return GetNameSafe(A);
-#endif
+		// Diagonal larga (a 8 m o 1 s por delante): cruzar 4 m de carril en 4 m de avance era girar en seco.
+		const float TargetS = FMath::Fmod(MyOS + Lead, OLen);
+		const FVector TargetP = OS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
+		bool bGap = Outer->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Outer));
+		RbxPass.TrOuterGap += bGap ? 0 : 1;
+		if (bGap && Mid && !Mid->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Mid)))
+		{
+			++RbxPass.TrMidGap;
+			bGap = false;
+		}
+		if (bGap && CommitTo(Outer, TargetS))
+		{
+			++Outer->GetOuterController()->StatTransfers;
+			Arrive(Outer, TargetS);
+			return true;
+		}
 	}
+	// 2) Desde el mas interior: primero al del medio (de ahi al exterior con su propia ventana).
+	if (Mid && CVarRbxTransferMidSec.GetValueOnGameThread() > 0.f)
+	{
+		USplineComponent* MS = Mid->RingLane->Spline;
+		const float MLen = MS->GetSplineLength();
+		if (MLen < 100.f)
+		{
+			return false;
+		}
+		const float MyMS = MS->GetDistanceAlongSplineAtSplineInputKey(MS->FindInputKeyClosestToWorldLocation(GetActorLocation()));
+		const float TargetS = FMath::Fmod(MyMS + Lead, MLen);
+		const FVector TargetP = MS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
+		if (Mid->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Mid)) && CommitTo(Mid, TargetS))
+		{
+			UE_LOG(LogTemp, Display, TEXT("GLORIETA_PASO_MEDIO coche=%s de=%s a=%s salida=%s a %.0f cm en_ventana=%d"),
+				*GetName(), *RbxNm(FromRing), *RbxNm(Mid->RingLane), *RbxNm(DesiredRoundaboutExitRoad), DistToExit, bInWindow ? 1 : 0);
+			Arrive(Mid, TargetS);
+			return true;
+		}
+	}
+	return false;
 }
 
 void ATrafficCar::RbxNoteRing()

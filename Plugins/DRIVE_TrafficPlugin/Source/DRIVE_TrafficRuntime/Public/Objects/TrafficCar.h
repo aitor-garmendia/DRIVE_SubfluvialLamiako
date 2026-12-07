@@ -2029,6 +2029,8 @@ private:
 	void RbxNoteEnter(const ASplineRoad* From);
 	/** Ultimo coche por el que ha parado la regla "nunca dentro de otro" del modo cinematico. */
 	TWeakObjectPtr<const ATrafficCar> KinematicNoseBlocker;
+	/** Dando la orden de paso entre carriles del anillo (TryRoundaboutRingTransfer): CanCommitTransitionToRoad pide menos sitio delante. */
+	bool bRbxRingTransferCommit = false;
 	mutable bool bHighwayLogNextEval = false;
 	mutable const ASplineRoad* HighwayFeederCacheLane = nullptr;
 	mutable const ASplineRoad* HighwayFeederCache = nullptr;

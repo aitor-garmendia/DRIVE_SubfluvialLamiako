@@ -738,7 +738,12 @@ bool ATrafficCar::CanCommitTransitionToRoad(ASplineRoad* TargetRoad, float Targe
 			OutFrontCar = FrontCar;
 			OutFrontGapCm = FrontGap;
 
-			if (FrontGap < RequiredFrontGap)
+			// Paso entre carriles del anillo, en marcha y en paralelo: con el de delante a mi velocidad o mas rapido basta
+			// 3 m (el seguimiento abre la distancia). Con los 6,5 m de entrar desde un acceso, ~25 coches por prueba de 13
+			// min perdian el traspaso con el hueco ya aceptado, 10-13 rechazos seguidos (2026-12-07).
+			const float ReqFront = bRbxRingTransferCommit && bTargetIsRoundaboutRing &&
+				FrontCar->GetForwardSpeedCmps() >= GetForwardSpeedCmps() - 100.f ? FMath::Min(RequiredFrontGap, 300.f) : RequiredFrontGap;
+			if (FrontGap < ReqFront)
 			{
 				return false;
 			}
