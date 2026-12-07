@@ -25,6 +25,9 @@ static TAutoConsoleVariable<float> CVarRbxTransferWinMaxLap(
 	TEXT("traffic.Glorieta.TraspasoVentanaMaxVuelta"), 0.5f,
 	TEXT("Fraccion de vuelta maxima de esa ventana."));
 
+static TAutoConsoleVariable<int32> CVarRbxLogTransferGap(
+	TEXT("traffic.Glorieta.RegistroHuecoTraspaso"), 0,
+	TEXT("1: una linea GLORIETA_TRASPASO_HUECO por cada intento de traspaso al exterior sin hueco, con el motivo."));
 static TAutoConsoleVariable<float> CVarRbxTransferMidSec(
 	TEXT("traffic.Glorieta.TraspasoMedioSeg"), 8.f,
 	TEXT("Desde el anillo mas interior: segundos antes de la ventana del exterior en los que ya se pasa al carril del medio (0: no)."));
@@ -903,6 +906,12 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		const FVector TargetP = OS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
 		bool bGap = Outer->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Outer));
 		RbxPass.TrOuterGap += bGap ? 0 : 1;
+		if (!bGap && CVarRbxLogTransferGap.GetValueOnGameThread() > 0)
+		{
+			UE_LOG(LogTemp, Display, TEXT("GLORIETA_TRASPASO_HUECO coche=%s anillo=%s salida=%s a %.0f cm vel=%.0f pide=%.1f s | %s"),
+				*GetName(), *RbxNm(SplineActor), *RbxNm(DesiredRoundaboutExitRoad), DistToExit, GetForwardSpeedCmps() * 0.036f,
+				RequiredSecFor(Outer), *Outer->GetLastWhy());
+		}
 		if (bGap && Mid && !Mid->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Mid)))
 		{
 			++RbxPass.TrMidGap;
@@ -998,9 +1007,9 @@ void ATrafficCar::RbxTrackPass(const ASplineRoad* Ring, float DistToExit, float 
 			{
 				UE_LOG(LogTemp, Display,
 					TEXT("GLORIETA_TRASPASO_PERDIDO coche=%s anillo=%s exterior=%s salida=%s intentos=%d hueco_exterior=%d ")
-					TEXT("hueco_medio=%d commit_fallo=%d cambio_carril=%d ventana=%.0f-%.0f cm paso_max=%.0f vel=%.0f km/h"),
+					TEXT("hueco_medio=%d commit_fallo=%d cambio_carril=%d ventana=%.0f-%.0f cm paso_max=%.0f vel=%.0f km/h entro_por=%s"),
 					*GetName(), *RbxNm(SplineActor), *RbxNm(Ring), *RbxNm(DesiredRoundaboutExitRoad), P.TrTries, P.TrOuterGap,
-					P.TrMidGap, P.TrCommitFails, P.TrLaneChange, P.TrWinMin, P.TrWinMax, P.MaxStep, Kmh);
+					P.TrMidGap, P.TrCommitFails, P.TrLaneChange, P.TrWinMin, P.TrWinMax, P.MaxStep, Kmh, *RbxNm(RbxEnteredFrom));
 			}
 			else
 			{

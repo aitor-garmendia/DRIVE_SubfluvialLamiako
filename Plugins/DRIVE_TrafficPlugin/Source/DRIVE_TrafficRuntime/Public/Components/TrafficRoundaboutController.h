@@ -300,6 +300,8 @@ public:
 	bool HasExitReservation(const ATrafficCar* Car, const ASplineRoad* ExitLane) const;
 	void ReleaseExitReservation(ATrafficCar* Car);
 	void NotifyVehicleExitedRing(ATrafficCar* Car);
+	/** Motivo del ultimo "no" de una comprobacion de hueco (diagnostico). */
+	const FString& GetLastWhy() const { return LastWhy; }
 
 protected:
 	virtual void BeginPlay() override;
