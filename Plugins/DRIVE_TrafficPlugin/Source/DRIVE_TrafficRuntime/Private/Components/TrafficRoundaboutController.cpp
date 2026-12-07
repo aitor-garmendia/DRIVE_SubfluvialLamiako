@@ -167,9 +167,9 @@ void ATrafficRoundaboutController::Tick(float DeltaTime)
 		const FString Name = GetName();
 #endif
 		UE_LOG(LogTemp, Display,
-			TEXT("GLORIETA %s t=%.0f entradas=%d salidas=%d en_anillo=%d pasos_al_exterior=%d planes=%d llegadas_con_plan=%d carril_previsto=%d salida_prevista=%d"),
+			TEXT("GLORIETA %s t=%.0f entradas=%d salidas=%d en_anillo=%d pasos_al_exterior=%d planes=%d llegadas_con_plan=%d carril_previsto=%d salida_prevista=%d cortesias=%d traspasos_cedidos=%d"),
 			*Name, GetWorld()->GetTimeSeconds(), StatEntered, StatExited, OnRing, StatTransfers, StatPlans,
-			StatPlanArrivals, StatPlanLaneOk, StatPlanExitKept);
+			StatPlanArrivals, StatPlanLaneOk, StatPlanExitKept, StatCourtesy, StatCededTransfers);
 		// Coches en el anillo: carril, salida buscada, velocidad y coches en esa salida (para ver atascos).
 		for (TActorIterator<ATrafficCar> It(GetWorld()); It; ++It)
 		{

@@ -28,6 +28,19 @@ static TAutoConsoleVariable<float> CVarRbxTransferWinMaxLap(
 static TAutoConsoleVariable<int32> CVarRbxLogTransferGap(
 	TEXT("traffic.Glorieta.RegistroHuecoTraspaso"), 0,
 	TEXT("1: una linea GLORIETA_TRASPASO_HUECO por cada intento de traspaso al exterior sin hueco, con el motivo."));
+// Traspaso con intermitente y cortesia (como el cambio de carril de autovia): el de dentro senaliza con antelacion y el
+// primero de detras en el anillo de destino, si es cortes, afloja y le abre hueco; con ese hueco cedido basta el de un
+// cambio de carril en marcha. Sin ello, en trafico denso el hueco no salia nunca (Eje103_anillo1 -> Nuevo_033: coches
+// con 6-10 vueltas de mas, 2026-12-07).
+static TAutoConsoleVariable<int32> CVarRbxCourtesy(
+	TEXT("traffic.Glorieta.TraspasoCortesia"), 1,
+	TEXT("0: nadie cede al que se pasa de anillo. 1: ceden los conductores corteses (como en autovia). 2: todos."));
+static TAutoConsoleVariable<float> CVarRbxSignalSec(
+	TEXT("traffic.Glorieta.TraspasoIntermitenteSeg"), 4.f,
+	TEXT("Segundos antes de la ventana de traspaso en los que el coche ya pone el intermitente."));
+static TAutoConsoleVariable<float> CVarRbxCededGapSec(
+	TEXT("traffic.Glorieta.TraspasoHuecoCedidoSeg"), 1.2f,
+	TEXT("Con el de detras cediendo: segundos que se le piden despues de llegar al punto (hueco de cambio de carril en marcha)."));
 static TAutoConsoleVariable<float> CVarRbxTransferMidSec(
 	TEXT("traffic.Glorieta.TraspasoMedioSeg"), 8.f,
 	TEXT("Desde el anillo mas interior: segundos antes de la ventana del exterior en los que ya se pasa al carril del medio (0: no)."));
@@ -828,7 +841,11 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	// tiempo en ~3,5 s y casi nunca salian (Eje101_anillo2: ~165 traspasos perdidos en 13 min, 2026-12-07).
 	const float MidWinMax = Mid ? FMath::Min(0.9f * OLen, WinMax + FMath::Max(0.f, CVarRbxTransferMidSec.GetValueOnGameThread()) * V) : -1.f;
 	const bool bInMidWindow = Mid && DistToExit > WinMax && DistToExit <= MidWinMax;
-	if (!bInWindow && !bInMidWindow)
+	// Intermitente: desde unos segundos antes de la ventana (desde el mas interior, mientras busca el carril del medio).
+	const bool bCourtesyOn = CVarRbxCourtesy.GetValueOnGameThread() > 0;
+	const float SignalMax = Mid ? MidWinMax : FMath::Min(0.9f * OLen, WinMax + FMath::Max(0.f, CVarRbxSignalSec.GetValueOnGameThread()) * V);
+	const bool bInSignal = bCourtesyOn && DistToExit >= WinMin && DistToExit <= SignalMax;
+	if (!bInWindow && !bInMidWindow && !bInSignal)
 	{
 		return false;
 	}
@@ -845,6 +862,15 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		RbxPass.TrLaneChange += bInWindow ? 1 : 0;
 		return false;
 	}
+	if (bInSignal)
+	{
+		RbxSignalUntil = Now + 0.3f;
+		RbxSignalRing = Mid ? Mid->RingLane : Outer->RingLane;
+	}
+	if (!bInWindow && !bInMidWindow)
+	{
+		return false;
+	}
 	if (Now - RingTransferLastTrySec < 0.25f)
 	{
 		return false;
@@ -856,9 +882,36 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 	// No bajarlo al de un cambio de carril (probado 2026-12-06 con 1,2 s): con el exterior cargado el coche tenia que
 	// frenar a mitad del cambio, se quedaba parado entre los dos carriles tapando ambos y la glorieta se bloqueaba.
 	const float MyEtaSec = 0.f;
-	auto RequiredSecFor = [this](const ATrafficRoundaboutController* R)
+	const float GapFactor = FMath::Clamp(GetDriverGapFactor(), 0.7f, 1.4f);
+	auto RequiredSecFor = [GapFactor](const ATrafficRoundaboutController* R)
 	{
-		return 0.8f * R->EntryCriticalGapSec * FMath::Clamp(GetDriverGapFactor(), 0.7f, 1.4f);
+		return 0.8f * R->EntryCriticalGapSec * GapFactor;
+	};
+	// Hueco en el anillo R: el de entrada; o, si el que queda detras del punto me esta cediendo, el de un cambio de carril
+	// en marcha (cuenta lo que tardo yo en llegar al punto y le pide traffic.Glorieta.TraspasoHuecoCedidoSeg).
+	auto GapOk = [&](const ATrafficRoundaboutController* R, const FVector& TargetP, bool& bOutCeded) -> bool
+	{
+		bOutCeded = false;
+		if (R->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(R)))
+		{
+			return true;
+		}
+		if (!bCourtesyOn || !R->RingLane || !R->RingLane->Spline || !R->RingLane->VehicleList)
+		{
+			return false;
+		}
+		const USplineComponent* RS = R->RingLane->Spline;
+		const float S = RS->GetDistanceAlongSplineAtSplineInputKey(RS->FindInputKeyClosestToWorldLocation(TargetP));
+		AActor* Pred = nullptr;
+		AActor* Succ = nullptr;
+		R->RingLane->VehicleList->GetNeighborsByDistance(S, Pred, Succ);
+		const ATrafficCar* F = Cast<ATrafficCar>(Pred);
+		if (!F || F->RbxYieldingTo.Get() != this)
+		{
+			return false;
+		}
+		bOutCeded = R->AcceptsGapAt(this, TargetP, Lead / V, FMath::Max(0.5f, CVarRbxCededGapSec.GetValueOnGameThread()) * GapFactor);
+		return bOutCeded;
 	};
 	// Orden de paso (CanCommitTransitionToRoad: sitio delante y detras del punto). Si no cabe se espera sin darla: al
 	// rechazarla frenaba al coche en su anillo (freno 0,85 cada 0,25 s).
@@ -904,7 +957,8 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		// Diagonal larga (a 8 m o 1 s por delante): cruzar 4 m de carril en 4 m de avance era girar en seco.
 		const float TargetS = FMath::Fmod(MyOS + Lead, OLen);
 		const FVector TargetP = OS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
-		bool bGap = Outer->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Outer));
+		bool bCededOuter = false, bCededMid = false;
+		bool bGap = GapOk(Outer, TargetP, bCededOuter);
 		RbxPass.TrOuterGap += bGap ? 0 : 1;
 		if (!bGap && CVarRbxLogTransferGap.GetValueOnGameThread() > 0)
 		{
@@ -912,13 +966,17 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 				*GetName(), *RbxNm(SplineActor), *RbxNm(DesiredRoundaboutExitRoad), DistToExit, GetForwardSpeedCmps() * 0.036f,
 				RequiredSecFor(Outer), *Outer->GetLastWhy());
 		}
-		if (bGap && Mid && !Mid->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Mid)))
+		if (bGap && Mid && !GapOk(Mid, TargetP, bCededMid))
 		{
 			++RbxPass.TrMidGap;
 			bGap = false;
 		}
 		if (bGap && CommitTo(Outer, TargetS))
 		{
+			if (bCededOuter || bCededMid)
+			{
+				++Outer->GetOuterController()->StatCededTransfers;
+			}
 			++Outer->GetOuterController()->StatTransfers;
 			Arrive(Outer, TargetS);
 			return true;
@@ -936,8 +994,13 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		const float MyMS = MS->GetDistanceAlongSplineAtSplineInputKey(MS->FindInputKeyClosestToWorldLocation(GetActorLocation()));
 		const float TargetS = FMath::Fmod(MyMS + Lead, MLen);
 		const FVector TargetP = MS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
-		if (Mid->AcceptsGapAt(this, TargetP, MyEtaSec, RequiredSecFor(Mid)) && CommitTo(Mid, TargetS))
+		bool bCeded = false;
+		if (GapOk(Mid, TargetP, bCeded) && CommitTo(Mid, TargetS))
 		{
+			if (bCeded)
+			{
+				++Outer->GetOuterController()->StatCededTransfers;
+			}
 			UE_LOG(LogTemp, Display, TEXT("GLORIETA_PASO_MEDIO coche=%s de=%s a=%s salida=%s a %.0f cm en_ventana=%d"),
 				*GetName(), *RbxNm(FromRing), *RbxNm(Mid->RingLane), *RbxNm(DesiredRoundaboutExitRoad), DistToExit, bInWindow ? 1 : 0);
 			Arrive(Mid, TargetS);
@@ -945,6 +1008,119 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		}
 	}
 	return false;
+}
+
+float ATrafficCar::RbxCourtesyCapCmps()
+{
+	const ATrafficCar* Prev = RbxYieldingTo.Get();
+	RbxYieldingTo = nullptr;
+	const int32 Mode = CVarRbxCourtesy.GetValueOnGameThread();
+	ATrafficRoundaboutController* Ctrl = ActiveRoundaboutController;
+	UWorld* W = GetWorld();
+	if (Mode <= 0 || !W || !Ctrl || !SplineActor || !SplineActor->bIsRoundaboutRing || Ctrl->RingLane != SplineActor ||
+		!SplineActor->Spline || !SplineActor->VehicleList || LaneChangeState != ELaneChangeState::None)
+	{
+		return BIG_NUMBER;
+	}
+	// Solo los conductores corteses (mismo criterio que en autovia: los muy decididos no ceden).
+	if (Mode == 1 && MobilPoliteness * FMath::Lerp(1.5f, 0.5f, FMath::Clamp((GetDriverDecisiveness() + 2.f) / 4.f, 0.f, 1.f)) < 0.2f)
+	{
+		return BIG_NUMBER;
+	}
+	ATrafficRoundaboutController* OuterCtrl = Ctrl->GetOuterController();
+	if (!OuterCtrl || OuterCtrl->InnerRings.Num() == 0)
+	{
+		return BIG_NUMBER;
+	}
+	const float Now = W->GetTimeSeconds();
+	const USplineComponent* MyS = SplineActor->Spline;
+	const float Len = MyS->GetSplineLength();
+	if (Len < 100.f)
+	{
+		return BIG_NUMBER;
+	}
+	const float MySd = GetCachedDistanceAlongSpline(MyS);
+	const float MyV = FMath::Max(0.f, GetForwardSpeedCmps());
+	const float MyExitS = DesiredRoundaboutExitRoad ? Ctrl->GetExitSForExitLane(DesiredRoundaboutExitRoad) : -1.f;
+	float Cap = BIG_NUMBER;
+	const ATrafficCar* Best = nullptr;
+
+	auto Consider = [&](const ATrafficCar* R)
+	{
+		if (!R || R == this || !R->IsPoolActive() || R->RbxSignalRing != SplineActor || R->RbxSignalUntil < Now)
+		{
+			return;
+		}
+		// Parado o casi: no se le espera (esperarle bloquearia los dos carriles).
+		const float RV = R->GetForwardSpeedCmps();
+		if (RV < 300.f)
+		{
+			return;
+		}
+		const float RS = MyS->GetDistanceAlongSplineAtSplineInputKey(MyS->FindInputKeyClosestToWorldLocation(R->GetActorLocation()));
+		float D = FMath::Fmod(RS - MySd + 2.f * Len, Len);
+		if (D > 0.5f * Len)
+		{
+			D -= Len;
+		}
+		// A mi altura o por delante (hasta 2 m por detras de mi).
+		if (D < -200.f || D > 3000.f)
+		{
+			return;
+		}
+		// Si salgo antes de que el llegue a mi carril no le estorbo.
+		if (MyExitS >= 0.f && FMath::Fmod(MyExitS - MySd + 2.f * Len, Len) < D + 1000.f)
+		{
+			return;
+		}
+		// Solo el primero que queda detras de el en mi anillo.
+		AActor* Pred = nullptr;
+		AActor* Succ = nullptr;
+		SplineActor->VehicleList->GetNeighborsByDistance(RS, Pred, Succ);
+		if (Pred != this && !(D < 0.f && Succ == this))
+		{
+			return;
+		}
+		// Lider virtual a su altura: quedar ~1,2 s + longitudes detras de el, aflojando suave (como mucho ~9 km/h menos).
+		const float Keep = 1.15f * FMath::Max(0.5f, CVarRbxCededGapSec.GetValueOnGameThread()) * RV +
+			0.5f * (VehicleLengthCm + R->VehicleLengthCm) + 300.f;
+		const float C = FMath::Max(FMath::Max(200.f, RV - 250.f), RV + (D - Keep) / 2.5f);
+		if (C < Cap)
+		{
+			Cap = C;
+			Best = R;
+		}
+	};
+
+	TArray<const ATrafficRoundaboutController*, TInlineAllocator<4>> Rings;
+	Rings.Add(OuterCtrl);
+	for (const ATrafficRoundaboutController* In : OuterCtrl->InnerRings)
+	{
+		Rings.Add(In);
+	}
+	for (const ATrafficRoundaboutController* RC : Rings)
+	{
+		if (!RC || !RC->RingLane || RC->RingLane == SplineActor || !RC->RingLane->Spline || !RC->RingLane->VehicleList)
+		{
+			continue;
+		}
+		const USplineComponent* OS = RC->RingLane->Spline;
+		const float S = OS->GetDistanceAlongSplineAtSplineInputKey(OS->FindInputKeyClosestToWorldLocation(GetActorLocation()));
+		AActor* Pred = nullptr;
+		AActor* Succ = nullptr;
+		RC->RingLane->VehicleList->GetNeighborsByDistance(S, Pred, Succ);
+		Consider(Cast<ATrafficCar>(Succ));
+		Consider(Cast<ATrafficCar>(Pred));
+	}
+	if (Best)
+	{
+		RbxYieldingTo = Best;
+		if (Best != Prev)
+		{
+			++OuterCtrl->StatCourtesy;
+		}
+	}
+	return Cap;
 }
 
 void ATrafficCar::RbxNoteRing()
@@ -1086,7 +1262,7 @@ void ATrafficCar::RbxLogStuck(float StoppedSec, bool bSlow) const
 		{TEXT("libre"), D.FreeKmh}, {TEXT("curva"), D.CurvatureKmh}, {TEXT("cruce"), D.IntersectionKmh},
 		{TEXT("glorieta"), D.RoundaboutKmh}, {TEXT("obstaculo"), D.ObstacleKmh}, {TEXT("seguir"), D.FollowKmh},
 		{TEXT("fin"), D.EndOfLaneKmh}, {TEXT("incorporacion"), D.MergeCapKmh}, {TEXT("vecino"), D.NeighborCapKmh},
-		{TEXT("giro"), D.TurnCapKmh}, {TEXT("sensor"), D.SensorKmh}};
+		{TEXT("giro"), D.TurnCapKmh}, {TEXT("cortesia"), D.RbxCourtesyKmh}, {TEXT("sensor"), D.SensorKmh}};
 	const TCHAR* Limit = TEXT("?");
 	float LimitKmh = BIG_NUMBER;
 	for (const TPair<const TCHAR*, float>& C : Caps)

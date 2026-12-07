@@ -156,6 +156,9 @@ public:
 	int32 StatPlanArrivals = 0;
 	int32 StatPlanLaneOk = 0;
 	int32 StatPlanExitKept = 0;
+	/** Cortesias en los anillos (coches que empiezan a abrir hueco) y traspasos hechos con el hueco cedido. */
+	int32 StatCourtesy = 0;
+	int32 StatCededTransfers = 0;
 	float StatsNextLogSec = 0.f;
 	/** Registro de atascos (solo en el exterior): coches parados en cualquier anillo de la glorieta, desde cuando
 	 *  (X) y proximo aviso (Y). GLORIETA_ATASCO a los 20 s parado y despues cada 30 s. */

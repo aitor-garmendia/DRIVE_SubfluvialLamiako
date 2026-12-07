@@ -201,6 +201,9 @@ void ATrafficCar::DeactivateToPool()
 	RbxLastRing = nullptr;
 	RbxResetPass();
 	RbxEnteredFrom = nullptr;
+	RbxSignalUntil = -1.f;
+	RbxSignalRing = nullptr;
+	RbxYieldingTo = nullptr;
 	RbxEnterSec = -1.f;
 	KinematicNoseBlocker = nullptr;
 

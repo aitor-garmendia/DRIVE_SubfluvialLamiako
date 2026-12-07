@@ -814,6 +814,10 @@ void ATrafficCar::Tick(float DeltaTime)
 	// Y la incorporacion: quedarse detras del que va a su altura; o, si colabora, dejar hueco al que entra.
 	const float merge_cap_cmps = FMath::Min3(ComputeHighwayMergeCapCmps(), ComputeMergeCapCmps(), ComputeMergeCoopCapCmps());
 	min_cmps = FMath::Min(min_cmps, merge_cap_cmps);
+	// Glorieta de varios carriles: el primero de detras abre hueco al de otro anillo que pone el intermitente para pasarse
+	// al mio (tambien por debajo del minimo: si no, iban a la par y el hueco no salia nunca).
+	const float rbx_courtesy_cap_cmps = RbxCourtesyCapCmps();
+	min_cmps = FMath::Min(min_cmps, rbx_courtesy_cap_cmps);
 
 	float raw_target_cmps = 0.f;
 
@@ -934,6 +938,8 @@ void ATrafficCar::Tick(float DeltaTime)
 		raw_target_cmps *= CoopSpeedFactor;
 	}
 
+	raw_target_cmps = FMath::Min(raw_target_cmps, rbx_courtesy_cap_cmps);
+
 	if (bManagedIntersectionStop)
 	{
 		raw_target_cmps = FMath::Max(0.f, raw_target_cmps);
@@ -980,6 +986,7 @@ void ATrafficCar::Tick(float DeltaTime)
 	Diag.MergeCapKmh = CmpsToKmh(FMath::Min(merge_cap_cmps, 1.0e6f));
 	Diag.NeighborCapKmh = CmpsToKmh(FMath::Min(neighbor_cap_cmps, 1.0e6f));
 	Diag.TurnCapKmh = CmpsToKmh(FMath::Min(turn_cap_cmps, 1.0e6f));
+	Diag.RbxCourtesyKmh = CmpsToKmh(FMath::Min(rbx_courtesy_cap_cmps, 1.0e6f));
 
 	float desired_target_cmps = FMath::Clamp(raw_target_cmps, min_cmps, free_cmps);
 	const float curr_cmps = MoveComp ? GetForwardSpeedCmps() : 0.f;

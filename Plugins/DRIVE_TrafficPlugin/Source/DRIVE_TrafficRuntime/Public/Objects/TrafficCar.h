@@ -150,6 +150,7 @@ struct FTrafficCarDiagnostics
 	float MergeCapKmh = 0.f;
 	float NeighborCapKmh = 0.f;
 	float TurnCapKmh = 0.f;
+	float RbxCourtesyKmh = 0.f;
 
 	bool bHasLeader = false;
 	float LeaderGapCm = 0.f;
@@ -2031,6 +2032,13 @@ private:
 	TWeakObjectPtr<const ATrafficCar> KinematicNoseBlocker;
 	/** Dando la orden de paso entre carriles del anillo (TryRoundaboutRingTransfer): CanCommitTransitionToRoad pide menos sitio delante. */
 	bool bRbxRingTransferCommit = false;
+	/** Traspaso entre anillos: intermitente puesto (hasta RbxSignalUntil) para pasarse al anillo RbxSignalRing. */
+	float RbxSignalUntil = -1.f;
+	const ASplineRoad* RbxSignalRing = nullptr;
+	/** Coche de otro anillo con intermitente hacia el mio al que le estoy abriendo hueco (cortesia), si hay. */
+	TWeakObjectPtr<const ATrafficCar> RbxYieldingTo;
+	/** Tope de velocidad por cortesia con quien senaliza para pasarse a mi anillo (BIG_NUMBER si no hay). Actualiza RbxYieldingTo. */
+	float RbxCourtesyCapCmps();
 	mutable bool bHighwayLogNextEval = false;
 	mutable const ASplineRoad* HighwayFeederCacheLane = nullptr;
 	mutable const ASplineRoad* HighwayFeederCache = nullptr;
