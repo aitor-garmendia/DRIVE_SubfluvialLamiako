@@ -938,6 +938,19 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		}
 		return true;
 	};
+	// Nadie con permiso de entrada por un acceso va a pasar cerca del cambio: el que se pasaba al carril del medio justo
+	// donde entraba otro desde Eje114I_M8 se quedaba atravesado entre los dos carriles y cerraba la glorieta Eje101
+	// (2026-12-07). El hueco de arriba solo ve a los que ya circulan por el anillo.
+	auto EntryClash = [&](const FVector& TargetP) -> bool
+	{
+		const bool bClash = Outer->HasPendingEntryNear(this, TargetP, 800.f, 3.5f);
+		if (bClash && CVarRbxLogTransferGap.GetValueOnGameThread() > 0)
+		{
+			UE_LOG(LogTemp, Display, TEXT("GLORIETA_TRASPASO_ENTRADA coche=%s anillo=%s salida=%s a %.0f cm | %s"),
+				*GetName(), *RbxNm(SplineActor), *RbxNm(DesiredRoundaboutExitRoad), DistToExit, *Outer->GetLastWhy());
+		}
+		return bClash;
+	};
 	ATrafficRoundaboutController* Inner = ActiveRoundaboutController;
 	const ASplineRoad* FromRing = SplineActor;
 	auto Arrive = [&](ATrafficRoundaboutController* To, float TargetS)
@@ -971,6 +984,11 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 			++RbxPass.TrMidGap;
 			bGap = false;
 		}
+		if (bGap && EntryClash(TargetP))
+		{
+			++RbxPass.TrOuterGap;
+			bGap = false;
+		}
 		if (bGap && CommitTo(Outer, TargetS))
 		{
 			if (bCededOuter || bCededMid)
@@ -995,7 +1013,7 @@ bool ATrafficCar::TryRoundaboutRingTransfer()
 		const float TargetS = FMath::Fmod(MyMS + Lead, MLen);
 		const FVector TargetP = MS->GetLocationAtDistanceAlongSpline(TargetS, ESplineCoordinateSpace::World);
 		bool bCeded = false;
-		if (GapOk(Mid, TargetP, bCeded) && CommitTo(Mid, TargetS))
+		if (GapOk(Mid, TargetP, bCeded) && !EntryClash(TargetP) && CommitTo(Mid, TargetS))
 		{
 			if (bCeded)
 			{

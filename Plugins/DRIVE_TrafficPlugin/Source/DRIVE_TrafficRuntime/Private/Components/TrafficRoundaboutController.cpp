@@ -809,6 +809,48 @@ bool ATrafficRoundaboutController::HasGrantedConflict(const ATrafficCar* Candida
 	return false;
 }
 
+bool ATrafficRoundaboutController::HasPendingEntryNear(const ATrafficCar* Candidate, const FVector& P, float RadiusCm, float MaxEtaSec) const
+{
+	const ATrafficRoundaboutController* Outer = GetOuterController();
+	TArray<const ATrafficRoundaboutController*, TInlineAllocator<4>> Group;
+	Group.Add(Outer);
+	for (const ATrafficRoundaboutController* In : Outer->InnerRings)
+	{
+		if (In) { Group.AddUnique(In); }
+	}
+	TArray<FVector, TInlineAllocator<4>> Path;
+	for (const ATrafficRoundaboutController* C : Group)
+	{
+		for (const FRoundaboutRequest& R : C->Requests)
+		{
+			const ATrafficCar* O = R.Car.Get();
+			const ASplineRoad* A = R.ApproachLane.Get();
+			// Solo los que aun estan en su acceso: los que ya han entrado los ve el hueco del anillo.
+			if (!R.bGranted || !O || O == Candidate || !A || !A->Spline || O->SplineActor != A)
+			{
+				continue;
+			}
+			const float Len = A->Spline->GetSplineLength();
+			const float S = A->Spline->GetDistanceAlongSplineAtSplineInputKey(A->Spline->FindInputKeyClosestToWorldLocation(O->GetActorLocation()));
+			const float Eta = FMath::Max(0.f, Len - S) / FMath::Max(300.f, O->GetForwardSpeedCmps());
+			if (Eta > MaxEtaSec)
+			{
+				continue;
+			}
+			C->GetPathPoints(A, Path);
+			for (const FVector& Q : Path)
+			{
+				if (FVector::DistSquared2D(P, Q) < FMath::Square(RadiusCm))
+				{
+					LastWhy = FString::Printf(TEXT("%s desde %s llega en %.1f s"), *GetNameSafe(O), *Nm(A), Eta);
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 bool ATrafficRoundaboutController::InnerCarsClear(float EntryS, float CandidateEtaSec, float RequiredSec) const
 {
 	UTrafficVehicleRegistrySubsystem* Registry = UTrafficVehicleRegistrySubsystem::Get(this);

@@ -186,6 +186,9 @@ public:
 	 *  al anillo interior solo miraba a los que ya circulaban por los anillos que cruza. */
 	bool HasGrantedConflict(const ATrafficCar* Candidate, const ASplineRoad* Approach, const TArray<FVector, TInlineAllocator<4>>& Points,
 		float RadiusCm, float MyGrantTime) const;
+	/** Coche con permiso de entrada (en cualquier anillo de esta glorieta), aun en su acceso, que llega en menos de MaxEtaSec
+	 *  y cuyo recorrido pasa a menos de RadiusCm de P. Para quien se pasa de un anillo a otro en P. */
+	bool HasPendingEntryNear(const ATrafficCar* Candidate, const FVector& P, float RadiusCm, float MaxEtaSec) const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Traffic|Roundabout")
 	TArray<FRoundaboutEntry> Entries;
