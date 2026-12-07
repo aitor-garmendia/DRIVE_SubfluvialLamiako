@@ -9,8 +9,13 @@
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "HAL/IConsoleManager.h"
 
 CSV_DECLARE_CATEGORY_EXTERN(TrafficAI);
+
+static TAutoConsoleVariable<int32> CVarRbxLogSlow(
+	TEXT("traffic.Glorieta.RegistroLentos"), 0,
+	TEXT("1: cada 5 s, una linea GLORIETA_LENTO por coche que va a 1,8-12 km/h en un anillo, con el tope de velocidad que manda."));
 
 namespace
 {
@@ -219,14 +224,24 @@ void ATrafficRoundaboutController::Tick(float DeltaTime)
 void ATrafficRoundaboutController::RbxCheckStuck()
 {
 	const float Now = GetWorld()->GetTimeSeconds();
+	const bool bLogSlowRingCars = CVarRbxLogSlow.GetValueOnGameThread() != 0;
 	TSet<TWeakObjectPtr<const ATrafficCar>> Seen;
 	for (TActorIterator<ATrafficCar> It(GetWorld()); It; ++It)
 	{
 		const ATrafficCar* C = *It;
 		const ASplineRoad* L = C && C->IsPoolActive() ? C->SplineActor : nullptr;
-		if (!L || !L->bIsRoundaboutRing || !L->RoundaboutController || L->RoundaboutController->GetOuterController() != this ||
-			C->GetForwardSpeedCmps() > 50.f)
+		if (!L || !L->bIsRoundaboutRing || !L->RoundaboutController || L->RoundaboutController->GetOuterController() != this)
 		{
+			continue;
+		}
+		// Lentos (1,8 a 12 km/h) en el anillo: GLORIETA_LENTO en cada pasada (cada 5 s), con el tope que manda.
+		const float V = C->GetForwardSpeedCmps();
+		if (V > 50.f)
+		{
+			if (bLogSlowRingCars && V < 333.f)
+			{
+				C->RbxLogStuck(0.f, true);
+			}
 			continue;
 		}
 		Seen.Add(C);

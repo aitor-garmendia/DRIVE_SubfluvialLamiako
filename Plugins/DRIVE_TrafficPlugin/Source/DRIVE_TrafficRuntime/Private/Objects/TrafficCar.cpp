@@ -146,7 +146,18 @@ void ATrafficCar::BeginPlay()
 
 FVector ATrafficCar::GetVelocity() const
 {
-	return ControlMode == ETrafficCarControl::PlayerProxy ? ProxyVelocity : Super::GetVelocity();
+	if (ControlMode == ETrafficCarControl::PlayerProxy)
+	{
+		return ProxyVelocity;
+	}
+	// Sin fisica (LOD cinematico) APawn::GetVelocity lee el componente de movimiento de Chaos, desactivado y a cero: el
+	// sensor frontal, el morro cinematico y los huecos de cambio de carril veian a casi todos los coches parados (en las
+	// glorietas, filas a 4-7 km/h y paradas en seco detras del que se cruza).
+	if (bKinematicLOD)
+	{
+		return GetActorForwardVector() * KinematicSpeedCmps;
+	}
+	return Super::GetVelocity();
 }
 
 void ATrafficCar::UpdateEmergencyVisuals()
@@ -952,15 +963,23 @@ void ATrafficCar::Tick(float DeltaTime)
 	}
 
 	// Giro pendiente hacia el carril (p. ej. al salir de un cruce): v <= sqrt(a_lat * R).
+	float turn_cap_cmps = BIG_NUMBER;
 	if (PursuitTurnLateralAccelCmps2 > 0.f && LastPursuitTurnRadiusCm < 1.0e6f)
 	{
-		raw_target_cmps = FMath::Min(raw_target_cmps,
-			FMath::Sqrt(PursuitTurnLateralAccelCmps2 * GetDriverCurveLatFactor() * LastPursuitTurnRadiusCm));
+		turn_cap_cmps = FMath::Sqrt(PursuitTurnLateralAccelCmps2 * GetDriverCurveLatFactor() * LastPursuitTurnRadiusCm);
+		raw_target_cmps = FMath::Min(raw_target_cmps, turn_cap_cmps);
 	}
 
 	// Autovia: no adelantar por la derecha (art. 82 RGC) y dejar hueco a quien senaliza hacia mi carril.
-	raw_target_cmps = FMath::Min(raw_target_cmps, ComputeHighwayNeighborCapCmps());
+	const float neighbor_cap_cmps = ComputeHighwayNeighborCapCmps();
+	raw_target_cmps = FMath::Min(raw_target_cmps, neighbor_cap_cmps);
 	raw_target_cmps = FMath::Min(raw_target_cmps, merge_cap_cmps);
+
+	Diag.MinKmh = CmpsToKmh(min_cmps);
+	Diag.RawKmh = CmpsToKmh(FMath::Min(raw_target_cmps, 1.0e6f));
+	Diag.MergeCapKmh = CmpsToKmh(FMath::Min(merge_cap_cmps, 1.0e6f));
+	Diag.NeighborCapKmh = CmpsToKmh(FMath::Min(neighbor_cap_cmps, 1.0e6f));
+	Diag.TurnCapKmh = CmpsToKmh(FMath::Min(turn_cap_cmps, 1.0e6f));
 
 	float desired_target_cmps = FMath::Clamp(raw_target_cmps, min_cmps, free_cmps);
 	const float curr_cmps = MoveComp ? GetForwardSpeedCmps() : 0.f;
@@ -1030,6 +1049,7 @@ void ATrafficCar::Tick(float DeltaTime)
 	Diag.FollowKmh = CmpsToKmh(FMath::Min(follow_cmps, 1.0e6f));
 	Diag.EndOfLaneKmh = CmpsToKmh(FMath::Min(end_cmps, 1.0e6f));
 	Diag.TargetKmh = TargetSpeedKmh;
+	Diag.DesiredKmh = CmpsToKmh(desired_target_cmps);
 	Diag.SensorKmh = CmpsToKmh(FMath::Min(SensorCapCmps, 1.0e6f));
 	Diag.SensorGapCm = SensorGapCm;
 	Diag.SensorBlocker = SensorBlocker ? SensorBlocker->GetName() : FString();

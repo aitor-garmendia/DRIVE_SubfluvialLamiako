@@ -142,6 +142,14 @@ struct FTrafficCarDiagnostics
 	float FollowKmh = 0.f;        // IDM respecto al lider
 	float EndOfLaneKmh = 0.f;
 	float TargetKmh = 0.f;        // tras suavizado
+	// Resto de topes (registro GLORIETA_LENTO): minimo de crucero, objetivo antes del minimo, objetivo final (tras
+	// sensor y arranque), incorporacion, vecino de autovia y giro hacia el carril.
+	float MinKmh = 0.f;
+	float RawKmh = 0.f;
+	float DesiredKmh = 0.f;
+	float MergeCapKmh = 0.f;
+	float NeighborCapKmh = 0.f;
+	float TurnCapKmh = 0.f;
 
 	bool bHasLeader = false;
 	float LeaderGapCm = 0.f;
@@ -464,7 +472,7 @@ public:
 	const FTrafficCarDiagnostics& GetDiagnostics() const { return Diag; }
 
 	/** Registro de glorietas: vuelca por que este coche lleva StoppedSec parado en un anillo (lo llama el controlador). */
-	void RbxLogStuck(float StoppedSec) const;
+	void RbxLogStuck(float StoppedSec, bool bSlow = false) const;
 
 	FTrafficCarDiagnostics Diag;
 

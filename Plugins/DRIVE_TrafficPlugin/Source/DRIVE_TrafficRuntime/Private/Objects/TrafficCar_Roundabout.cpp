@@ -959,7 +959,7 @@ void ATrafficCar::RbxNoteEnter(const ASplineRoad* From)
 		: -1.f;
 }
 
-void ATrafficCar::RbxLogStuck(float StoppedSec) const
+void ATrafficCar::RbxLogStuck(float StoppedSec, bool bSlow) const
 {
 	if (!SplineActor || !SplineActor->Spline || !GetWorld())
 	{
@@ -1002,12 +1002,33 @@ void ATrafficCar::RbxLogStuck(float StoppedSec) const
 	};
 	const float Now = GetWorld()->GetTimeSeconds();
 	const FTrafficCarDiagnostics& D = Diag;
+
+	// Que tope manda: el menor de todos (si el minimo de crucero lo supera, "minimo").
+	const TPair<const TCHAR*, float> Caps[] = {
+		{TEXT("libre"), D.FreeKmh}, {TEXT("curva"), D.CurvatureKmh}, {TEXT("cruce"), D.IntersectionKmh},
+		{TEXT("glorieta"), D.RoundaboutKmh}, {TEXT("obstaculo"), D.ObstacleKmh}, {TEXT("seguir"), D.FollowKmh},
+		{TEXT("fin"), D.EndOfLaneKmh}, {TEXT("incorporacion"), D.MergeCapKmh}, {TEXT("vecino"), D.NeighborCapKmh},
+		{TEXT("giro"), D.TurnCapKmh}, {TEXT("sensor"), D.SensorKmh}};
+	const TCHAR* Limit = TEXT("?");
+	float LimitKmh = BIG_NUMBER;
+	for (const TPair<const TCHAR*, float>& C : Caps)
+	{
+		if (C.Value < LimitKmh) { LimitKmh = C.Value; Limit = C.Key; }
+	}
+	if (D.MinKmh > LimitKmh + 0.5f && FCString::Strcmp(Limit, TEXT("sensor")) != 0) { Limit = TEXT("minimo"); }
+	if (D.bCloseLeaderFullStop) { Limit = TEXT("lider_pegado"); }
+	if (D.bPostTransitionCap) { Limit = TEXT("tras_cambio"); }
+
 	UE_LOG(LogTemp, Display,
-		TEXT("GLORIETA_ATASCO coche=%s parado=%.0f s anillo=%s s=%.0f fuera_del_anillo=%.0f cm estado=%d salida=%s a %.0f cm | ")
+		TEXT("%s coche=%s kmh=%.1f limita=%s minimo=%.1f bruto=%.1f deseada=%.1f incorporacion=%.1f vecino=%.1f giro=%.1f sensor_kmh=%.1f tras_cambio=%d | ")
+		TEXT("parado=%.0f s anillo=%s s=%.0f fuera_del_anillo=%.0f cm estado=%d salida=%s a %.0f cm | ")
 		TEXT("entro_por=%s hace %.0f s a %.0f cm del anillo | acceso_cerca=%s a %.0f cm | ")
 		TEXT("cinematico=%d morro=%s | sensor=%s a %.0f cm (me bloquea a mi: %d) | lider=%s a %.0f cm | ")
 		TEXT("kmh obj=%.1f libre=%.1f curva=%.1f glorieta=%.1f obstaculo=%.1f seguir=%.1f fin=%.1f rama=%d freno=%.2f salida_temprana=%d"),
-		*GetName(), StoppedSec, *RbxNm(SplineActor), MyS, RingOff, static_cast<int32>(RoundaboutDriveState),
+		bSlow ? TEXT("GLORIETA_LENTO") : TEXT("GLORIETA_ATASCO"), *GetName(), GetForwardSpeedCmps() * 0.036f, Limit,
+		D.MinKmh, D.RawKmh, D.DesiredKmh, D.MergeCapKmh, D.NeighborCapKmh, D.TurnCapKmh, D.SensorKmh,
+		D.bPostTransitionCap ? 1 : 0,
+		StoppedSec, *RbxNm(SplineActor), MyS, RingOff, static_cast<int32>(RoundaboutDriveState),
 		*RbxNm(DesiredRoundaboutExitRoad), DistToExit,
 		*RbxNm(RbxEnteredFrom), RbxEnterSec >= 0.f ? Now - RbxEnterSec : -1.f, RbxEnterOffCm,
 		*RbxNm(NearA), NearD >= BIG_NUMBER ? -1.f : NearD,
